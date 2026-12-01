@@ -5,16 +5,20 @@
   var DEFAULT_SETTINGS = {
     feeRate: 0.001425,     // 券商手續費率
     feeDiscount: 1,        // 手續費折數（6 折填 0.6）
-    minFee: 20,            // 最低手續費
+    minFee: 20,            // 最低手續費（整股）
+    minFeeOdd: 1,          // 零股最低手續費（依券商調整）
     taxStock: 0.003,       // 股票證交稅（賣出）
     taxEtf: 0.001,         // ETF 證交稅（賣出）
-    taxBondEtf: 0,         // 債券 ETF 證交稅（停徵至 2026-12-31）
+    taxBondEtf: 0,         // 債券 ETF 證交稅（停徵中；2027 起延長修法未三讀，依交割日判斷）
     nhiRate: 0.0211,       // 二代健保補充保費費率
     nhiThreshold: 20000,   // 單筆達此金額才扣
     wireFee: 10            // 股息匯費
   };
 
   // ---------- 小工具 ----------
+  function r6(x) { return Math.round(x * 1e6) / 1e6; } // 消除浮點誤差（0.7×90＝62.999…）
+  function floorX(x) { return Math.floor(r6(x)); }
+  function roundX(x) { return Math.round(r6(x)); }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function addDays(dateStr, n) {
@@ -106,9 +110,11 @@
       var y = mDate[1] ? Number(mDate[1]) : Number(today.slice(0, 4));
       if (y < 1000) y += 1911;
       out.date = y + '-' + pad(Number(mDate[2])) + '-' + pad(Number(mDate[3]));
+      if (!mDate[1] && out.date > today) out.date = (y - 1) + out.date.slice(4);
       text = text.replace(mDate[0], ' ');
     } else if ((mDate = text.match(/(\d{1,2})\/(\d{1,2})(?![\d.])/))) {
       out.date = today.slice(0, 4) + '-' + pad(Number(mDate[1])) + '-' + pad(Number(mDate[2]));
+      if (out.date > today) out.date = (Number(today.slice(0, 4)) - 1) + out.date.slice(4);
       text = text.replace(mDate[0], ' ');
     }
 
@@ -122,7 +128,8 @@
     else if ((mQty = text.match(/(\d+)\s*股/))) { out.shares = Number(mQty[1]); text = text.replace(mQty[0], ' '); }
 
     // 價格
-    var mPrice = text.match(/(?:價格|價錢|單價|成交價|每股|@)\s*(\d+(?:\.\d+)?)/) || text.match(/(\d+(?:\.\d+)?)\s*(?:元|塊)/);
+    var mSpoken = text.match(/(\d+)\s*(?:元|塊)(\d{1,2})(?![\d張股])/);
+    var mPrice = mSpoken ? [mSpoken[0], mSpoken[1] + '.' + mSpoken[2]] : text.match(/(?:價格|價錢|單價|成交價|每股|@)\s*(\d+(?:\.\d+)?)/) || text.match(/(\d+(?:\.\d+)?)\s*(?:元|塊)/);
     if (mPrice) out.price = Number(mPrice[1]);
     else {
       var nums = text.match(/\d+(?:\.\d+)?/g);
@@ -139,10 +146,11 @@
   // ---------- 手續費與稅 ----------
   function calcCosts(side, code, shares, price, s) {
     s = s || DEFAULT_SETTINGS;
-    var amount = Math.round(shares * price);
-    var fee = Math.max(s.minFee, Math.floor(amount * s.feeRate * s.feeDiscount));
+    var amount = roundX(shares * price);
+    var minFee = shares < 1000 ? (s.minFeeOdd != null ? s.minFeeOdd : s.minFee) : s.minFee;
+    var fee = Math.max(minFee, floorX(amount * s.feeRate * s.feeDiscount));
     var rate = isBondEtf(code) ? s.taxBondEtf : (isEtf(code) ? s.taxEtf : s.taxStock);
-    var tax = side === 'sell' ? Math.floor(amount * rate) : 0;
+    var tax = side === 'sell' ? floorX(amount * rate) : 0;
     var net = side === 'buy' ? -(amount + fee) : amount - fee - tax;
     return { amount: amount, fee: fee, tax: tax, net: net };
   }
@@ -161,16 +169,28 @@
   function dividendFor(ann, trades, s, stockDivShares) {
     s = s || DEFAULT_SETTINGS;
     var entitled = sharesBefore(trades, ann.code, ann.exDate) + (stockDivShares || 0);
-    var gross = Math.floor(entitled * (ann.cash || 0));
-    var nhi = gross >= s.nhiThreshold ? Math.round(gross * s.nhiRate) : 0;
-    var fee = gross > 0 ? s.wireFee : 0;
-    var addShares = Math.floor(entitled * (ann.stockRatio || 0));
-    return { ann: ann, entitled: entitled, gross: gross, nhi: nhi, fee: fee, net: Math.max(0, gross - nhi - fee), addShares: addShares };
+    var gross = floorX(entitled * (ann.cash || 0));
+    var addShares = floorX(entitled * (ann.stockRatio || 0));
+    // 健保費基：ETF 只算「股利所得」部分（ann.nhiPerShare，未公告時暫用全額），同一基準日配股以面額 10 元併入
+    var cashBase = ann.nhiPerShare != null ? floorX(entitled * ann.nhiPerShare) : gross;
+    var nhiBase = cashBase + addShares * 10;
+    var nhi = nhiBase >= s.nhiThreshold ? roundX(cashBase * s.nhiRate) : 0;
+    var fee = gross > 0 ? (ann.wireFee != null ? ann.wireFee : s.wireFee) : 0;
+    return { ann: ann, entitled: entitled, gross: gross, nhiBase: nhiBase, nhi: nhi, fee: fee, net: Math.max(0, gross - nhi - fee), addShares: addShares };
+  }
+
+  var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  function validAnn(a) {
+    return a && DATE_RE.test(a.exDate) && DATE_RE.test(a.payDate) && a.payDate >= a.exDate &&
+      isFinite(a.cash || 0) && (a.cash || 0) >= 0 && isFinite(a.stockRatio || 0) && (a.stockRatio || 0) >= 0;
   }
 
   function allDividends(state, today) {
     var s = state.settings || DEFAULT_SETTINGS;
-    var anns = (state.announcements || []).slice().sort(function (a, b) { return a.exDate < b.exDate ? -1 : 1; });
+    var seen = {};
+    var anns = (state.announcements || []).filter(function (a) { return validAnn(a); }).reverse()
+      .filter(function (a) { var k = a.code + '|' + a.exDate; if (seen[k]) return false; seen[k] = 1; return true; }) // 同代號同除息日只算最新一筆
+      .sort(function (a, b) { return a.exDate < b.exDate ? -1 : 1; });
     var extra = {}; // 先前配股帶來的股數，依除權日累計
     var received = [], expected = [];
     anns.forEach(function (a) {
@@ -178,7 +198,7 @@
       var d = dividendFor(a, state.trades, s, stockShares);
       if (d.entitled <= 0) return;
       var ov = (state.overrides || {})[a.id];
-      if (ov != null) { d.net = Number(ov); d.overridden = true; }
+      if (ov != null && isFinite(ov) && Number(ov) >= 0) { d.net = Number(ov); d.overridden = true; }
       if (d.addShares) (extra[a.code] = extra[a.code] || []).push({ date: a.payDate, shares: d.addShares });
       if (a.payDate <= today) { d.status = 'received'; received.push(d); }
       else { d.status = a.exDate <= today ? 'locked' : 'upcoming'; expected.push(d); }
@@ -195,18 +215,20 @@
       return map[code] || (map[code] = { code: code, shares: 0, cost: 0, invested: 0, realized: 0, divNet: 0, divGross: 0, nhi: 0, trades: [], dividends: [] });
     }
     var events = [];
-    state.trades.forEach(function (t) { events.push({ date: t.date, kind: 0, t: t }); });
+    state.trades.forEach(function (t) { if (t.date <= today) events.push({ date: t.date, kind: 0, t: t }); });
     divs.received.forEach(function (d) { events.push({ date: d.ann.payDate, kind: 1, d: d }); });
     events.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.kind - b.kind; });
     events.forEach(function (e) {
       if (e.kind === 0) {
-        var t = e.t, p = get(t.code), c = calcCosts(t.side, t.code, t.shares, t.price, s);
-        p.trades.push(Object.assign({}, t, c));
-        if (t.side === 'buy') { p.shares += t.shares; p.cost += c.amount + c.fee; p.invested += c.amount + c.fee; }
-        else {
-          var sell = Math.min(t.shares, p.shares);
-          var costOut = p.shares ? p.cost * sell / p.shares : 0;
-          p.realized += c.net - costOut; p.cost -= costOut; p.shares -= sell;
+        var t = e.t, p = get(t.code);
+        // 賣超過持股：只認可賣股數（費稅也依可賣股數重算），避免已實現損益虛增
+        var qty = t.side === 'sell' ? Math.min(t.shares, p.shares) : t.shares;
+        var c = calcCosts(t.side, t.code, qty, t.price, s);
+        p.trades.push(Object.assign({}, t, c, qty !== t.shares ? { shares: qty, clipped: t.shares } : {}));
+        if (t.side === 'buy') { p.shares += qty; p.cost += c.amount + c.fee; p.invested += c.amount + c.fee; }
+        else if (qty > 0) {
+          var costOut = p.cost * qty / p.shares;
+          p.realized += c.net - costOut; p.cost -= costOut; p.shares -= qty;
         }
       } else {
         var q = get(e.d.ann.code);
@@ -217,7 +239,7 @@
     var list = Object.keys(map).map(function (k) {
       var p = map[k];
       p.price = prices[k] != null ? prices[k] : 0;
-      p.mv = Math.round(p.shares * p.price);
+      p.mv = roundX(p.shares * p.price);
       p.cost = Math.round(p.cost); p.realized = Math.round(p.realized);
       p.unrealized = p.mv - p.cost;
       p.totalReturn = p.unrealized + p.realized + p.divNet;
@@ -236,6 +258,6 @@
   }
 
   var api = { DEFAULT_SETTINGS: DEFAULT_SETTINGS, parseSentence: parseSentence, calcCosts: calcCosts, cnToArabic: cnToArabic,
-    sharesBefore: sharesBefore, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
+    sharesBefore: sharesBefore, validAnn: validAnn, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

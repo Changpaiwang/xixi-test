@@ -16,6 +16,20 @@
   var state;
   try { state = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch (e) { state = fresh(); }
   state.settings = Object.assign({}, Core.DEFAULT_SETTINGS, state.settings);
+  (function sanitize() {
+    var D = /^\d{4}-\d{2}-\d{2}$/, C = /^[0-9A-Z]{4,6}$/, ID = /^[\w-]{1,40}$/;
+    var num = function (x) { return typeof x === 'number' && isFinite(x) && x >= 0; };
+    state.trades = (Array.isArray(state.trades) ? state.trades : []).filter(function (t) {
+      return t && ID.test(t.id) && D.test(t.date) && C.test(t.code) && (t.side === 'buy' || t.side === 'sell') && num(t.shares) && num(t.price);
+    });
+    state.announcements = (Array.isArray(state.announcements) ? state.announcements : []).filter(function (a) {
+      return a && ID.test(a.id) && C.test(a.code) && Core.validAnn(a);
+    });
+    var ov = {}; Object.keys(state.overrides || {}).forEach(function (k) { if (ID.test(k) && num(state.overrides[k])) ov[k] = state.overrides[k]; });
+    state.overrides = ov;
+    Object.keys(state.settings).forEach(function (k) { if (!num(state.settings[k])) state.settings[k] = Core.DEFAULT_SETTINGS[k]; });
+    if (state.testDate && !D.test(state.testDate)) state.testDate = '';
+  })();
   function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
   function today() { return state.testDate || Core.ymd(new Date()); }
   function prices() { var p = {}; Object.keys(STOCKS).forEach(function (k) { p[k] = STOCKS[k][1]; }); return p; }
@@ -27,7 +41,7 @@
     var pf = Core.portfolio(state, today(), prices());
     $('view').innerHTML = tab === 'home' ? home(pf) : tab === 'hold' ? holdings(pf) : settings();
     document.querySelectorAll('nav button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
-    $('mic').style.display = tab === 'set' ? 'none' : '';
+    $('mic').style.display = tab === 'hold' ? '' : 'none'; // 首頁用卡片內的大按鈕
     bind();
   }
 
@@ -35,27 +49,30 @@
     var a = d.ann, badge = '';
     if (showStatus) badge = d.status === 'locked' ? '<span class="badge o">已除息・等發放</span>' : '<span class="badge">已公告</span>';
     else badge = d.overridden ? '<span class="badge o">手動修改</span>' : '<span class="badge g">自動入帳</span>';
-    var detail = '除息 ' + a.exDate.slice(5) + '・發放 ' + a.payDate.slice(5) + '・' + fmt(d.entitled) + ' 股 × ' + a.cash + ' 元';
+    var detail = '除息 ' + esc(a.exDate.slice(5)) + '・發放 ' + esc(a.payDate.slice(5)) + '・' + fmt(d.entitled) + ' 股 × ' + esc(a.cash) + ' 元';
     var deduct = (d.nhi ? '健保 −' + fmt(d.nhi) + '・' : '') + '匯費 −' + d.fee + (d.addShares ? '・配股 +' + d.addShares + ' 股' : '');
-    return '<div class="item" data-ann="' + a.id + '"><div class="l"><b>' + esc(nameOf(a.code)) + ' ' + a.code + badge + '</b><span>' + detail + '</span><br><span>' + deduct + '</span></div><div class="r up">' + fmt(d.net) + '</div></div>';
+    return '<div class="item" data-ann="' + esc(a.id) + '"><div class="l"><b>' + esc(nameOf(a.code)) + ' ' + esc(a.code) + badge + '</b><span>' + detail + '</span><br><span>' + deduct + '</span></div><div class="r up">' + fmt(d.net) + '</div></div>';
   }
 
   function home(pf) {
     var s = pf.sum;
     var exp = pf.dividends.expected, rec = pf.dividends.received.slice().reverse().slice(0, 5);
     var expSum = exp.reduce(function (n, d) { return n + d.net; }, 0);
-    return '<div class="card"><div class="k">總市值</div><div class="v">' + fmt(s.mv) + '</div>' +
-      '<div class="grid" style="margin-top:10px"><div><div class="k">含息總報酬</div><div class="v ' + cls(s.totalReturn) + '" style="font-size:20px">' + sign(s.totalReturn) + '<br><small>' + pct(s.totalReturnPct) + '</small></div></div>' +
-      '<div><div class="k">今年已領股息</div><div class="v up" style="font-size:20px">' + fmt(s.yearDiv) + '<br><small class="k">成本已回收 ' + pct(s.recoveredPct) + '</small></div></div></div></div>' +
-      '<div class="card"><h3>說一句話記帳</h3><div class="say"><input id="sayText" placeholder="例：今天買 00919 兩張 22.5 元" enterkeyhint="done"><button class="btn" id="sayGo">記</button></div>' +
-      '<div class="k" style="margin-top:8px">按下方麥克風直接說，或在這裡打字。</div></div>' +
-      '<div class="card" id="expected"><h3>預計股息 <span class="k">共 ' + fmt(expSum) + ' 元</span></h3>' + (exp.length ? exp.map(function (d) { return divLine(d, true); }).join('') : '<div class="empty">目前沒有已公告、還沒發放的配息。</div>') + '</div>' +
+    return '<div class="card"><h3>說一句話記帳</h3><button class="btn full talk" id="sayMic">🎙 按一下說話</button>' +
+      '<div class="k" style="margin:8px 0 6px">例：「今天買 00919 兩張 22.5 元」。也可以打字：</div>' +
+      '<div class="say"><input id="sayText" placeholder="今天買 00919 兩張 22.5 元" enterkeyhint="done"><button class="btn sec" id="sayGo">記一筆</button></div></div>' +
+      '<div class="card"><div class="grid"><div><div class="k">今年已領股息</div><div class="v up">' + fmt(s.yearDiv) + '</div></div>' +
+      '<div><div class="k">預計還會進來</div><div class="v">' + fmt(expSum) + '</div></div></div>' +
+      '<div class="k" style="margin-top:8px">含息總報酬 <b class="' + cls(s.totalReturn) + '">' + sign(s.totalReturn) + '（' + pct(s.totalReturnPct) + '）</b>・成本已回收 ' + pct(s.recoveredPct) + '</div></div>' +
+      '<div class="card" id="expected"><h3>預計股息</h3>' + (exp.length ? exp.map(function (d) { return divLine(d, true); }).join('') : '<div class="empty">目前沒有已公告、待發放的股息。</div>') + '</div>' +
       '<div class="card" id="received"><h3>最近入帳</h3>' + (rec.length ? rec.map(function (d) { return divLine(d, false); }).join('') : '<div class="empty">還沒有入帳的股息。</div>') + '</div>';
   }
 
   function holdings(pf) {
     var list = pf.holdings.filter(function (h) { return h.shares > 0; }).sort(function (a, b) { return b.mv - a.mv; });
-    return '<div class="card"><h3>持股 ' + list.length + ' 檔</h3>' + list.map(function (h) {
+    var s = pf.sum;
+    return '<div class="card"><div class="k">總市值</div><div class="v">' + fmt(s.mv) + '</div><div class="k" style="margin-top:6px">含息總報酬 <b class="' + cls(s.totalReturn) + '">' + sign(s.totalReturn) + '（' + pct(s.totalReturnPct) + '）</b>・已領股息 ' + fmt(s.divNet) + '</div></div>' +
+      '<div class="card"><h3>持股 ' + list.length + ' 檔</h3>' + list.map(function (h) {
       var rp = h.recoveredPct || 0;
       return '<div class="item" data-code="' + h.code + '"><div class="l" style="flex:1"><b>' + esc(nameOf(h.code)) + ' ' + h.code + '</b>' +
         '<span>' + fmt(h.shares) + ' 股・均價 ' + h.avgCost.toFixed(2) + '・現價 ' + h.price + '</span>' +
@@ -68,9 +85,9 @@
     var s = state.settings;
     var f = function (k, label, step) { return '<label>' + label + '</label><input type="number" step="' + step + '" data-set="' + k + '" value="' + s[k] + '">'; };
     return '<div class="card set"><h3>費率（可依券商與法規調整）</h3><div class="f">' +
-      f('feeDiscount', '手續費折數（6 折填 0.6）', '0.01') + f('minFee', '最低手續費（元）', '1') + f('feeRate', '手續費率', '0.000001') +
+      f('feeDiscount', '手續費折數（6 折填 0.6）', '0.01') + f('minFee', '整股最低手續費（元）', '1') + f('minFeeOdd', '零股最低手續費（元）', '1') + f('feeRate', '手續費率', '0.000001') +
       f('taxStock', '股票證交稅', '0.0001') + f('taxEtf', 'ETF 證交稅', '0.0001') + f('taxBondEtf', '債券 ETF 證交稅', '0.0001') +
-      f('nhiRate', '二代健保費率', '0.0001') + f('nhiThreshold', '健保扣費門檻（元）', '1') + f('wireFee', '股息匯費（元）', '1') + '</div></div>' +
+      f('nhiRate', '二代健保費率', '0.0001') + f('nhiThreshold', '健保扣費門檻（元）', '1') + f('wireFee', '股息匯費（元，同銀行可填 0）', '1') + '</div></div>' +
       '<div class="card"><h3>測試：模擬配息公告</h3><div class="f"><label>代號</label><input id="annCode" value="00919"><label>每股現金</label><input id="annCash" type="number" step="0.001" value="1.25">' +
       '<label>每股配股</label><input id="annStock" type="number" step="0.001" value="0"><label>除息日</label><input id="annEx" type="date" value="2026-12-16"><label>發放日</label><input id="annPay" type="date" value="2027-01-14"></div>' +
       '<button class="btn full" id="annAdd">加入公告</button></div>' +
@@ -82,12 +99,14 @@
   function openConfirm(p) {
     var d = { date: p.date, side: p.side || 'buy', code: p.code || '', shares: p.shares || '', price: p.price || '' };
     function draw() {
-      var ok = d.code && STOCKS[d.code] && d.shares > 0 && d.price > 0;
+      var held = d.code ? Core.sharesBefore(state.trades, d.code, Core.addDays(d.date, 1)) : 0;
+      var over = d.side === 'sell' && Number(d.shares) > held, future = d.date > today();
+      var ok = d.side && d.code && STOCKS[d.code] && d.shares > 0 && d.price > 0 && !over && !future;
       var c = ok ? Core.calcCosts(d.side, d.code, Number(d.shares), Number(d.price), state.settings) : null;
-      var held = d.code ? Core.sharesBefore(state.trades, d.code, '9999-12-31') : 0;
       var warn = [];
       if (p.missing && p.missing.length) warn.push('沒聽到：' + p.missing.join('、') + '，請補上');
-      if (d.side === 'sell' && Number(d.shares) > held) warn.push('目前只有 ' + fmt(held) + ' 股');
+      if (over) warn.push('賣出股數超過持股：' + d.date + ' 只有 ' + fmt(held) + ' 股，請改股數');
+      if (future) warn.push('日期在今天之後，請改日期');
       $('sheetBox').innerHTML = (p.raw ? '<div class="heard">聽到：「' + esc(p.raw) + '」</div>' : '') +
         '<div class="f"><label>買或賣</label><div class="seg"><button data-side="buy" class="buy ' + (d.side === 'buy' ? 'on' : '') + '">買進</button><button data-side="sell" class="sell ' + (d.side === 'sell' ? 'on' : '') + '">賣出</button></div>' +
         '<label>股票</label><input id="cCode" value="' + esc(d.code) + '" placeholder="代號">' +
@@ -129,16 +148,30 @@
     $('sheetBox').querySelectorAll('[data-del]').forEach(function (b) {
       b.onclick = function () { if (!confirm('刪除這筆買賣？')) return; state.trades = state.trades.filter(function (t) { return t.id !== b.dataset.del; }); save(); render(); openDetail(code); };
     });
-    $('sheetBox').querySelectorAll('[data-ann]').forEach(function (el) { el.onclick = function () { editDividend(el.dataset.ann, code); }; });
+    $('sheetBox').querySelectorAll('[data-ann]').forEach(function (el) { el.onclick = function () { openDiv(el.dataset.ann, code); }; });
     $('dClose').onclick = closeSheet;
     $('sheet').classList.add('show');
   }
-  function editDividend(annId, code) {
-    var cur = state.overrides[annId];
-    var v = prompt('實際入帳金額（留空＝回到自動計算）', cur != null ? cur : '');
-    if (v === null) return;
-    if (v.trim() === '') delete state.overrides[annId]; else state.overrides[annId] = Number(v);
-    save(); render(); if (code) openDetail(code);
+  function openDiv(annId, code) {
+    var dv = Core.allDividends(state, today()), all = dv.received.concat(dv.expected);
+    var d = all.find(function (x) { return x.ann.id === annId; }); if (!d) return;
+    var a = d.ann, line = function (k, v) { return '<div class="item"><div class="l">' + k + '</div><div class="r">' + v + '</div></div>'; };
+    $('sheetBox').innerHTML = '<h3>' + esc(nameOf(a.code)) + ' ' + esc(a.code) + ' 股息</h3>' +
+      line('除息日／發放日', esc(a.exDate) + '／' + esc(a.payDate)) + line('除息前持股', fmt(d.entitled) + ' 股') + line('每股現金', esc(a.cash) + ' 元') +
+      line('毛額', fmt(d.gross)) + line('二代健保', d.nhi ? '−' + fmt(d.nhi) : '未達門檻，不扣') + line('匯費', '−' + d.fee) +
+      (d.addShares ? line('配股', '+' + fmt(d.addShares) + ' 股') : '') +
+      line('<b>' + (d.overridden ? '實收（手動更正）' : '實收') + '</b>', '<b>' + fmt(d.net) + '</b>') +
+      '<div class="row2"><button class="btn sec" id="dvEdit">更正實收金額</button>' + (d.overridden ? '<button class="btn sec" id="dvAuto">恢復自動計算</button>' : '<button class="btn sec" id="dvClose">關閉</button>') + '</div>';
+    var back = function () { save(); render(); if (code) openDetail(code); else closeSheet(); };
+    $('dvEdit').onclick = function () {
+      var v = prompt('存摺上實際入帳的金額（元）', d.net); if (v === null) return;
+      var n = Number(String(v).replace(/,/g, '').trim());
+      if (!isFinite(n) || n < 0 || String(v).trim() === '') return toast('請輸入 0 以上的數字');
+      state.overrides[annId] = Math.round(n); back();
+    };
+    if ($('dvAuto')) $('dvAuto').onclick = function () { delete state.overrides[annId]; back(); };
+    if ($('dvClose')) $('dvClose').onclick = closeSheet;
+    $('sheet').classList.add('show');
   }
 
   // ---------- 綁定 ----------
@@ -149,18 +182,23 @@
       $('sayText').onkeydown = function (e) { if (e.key === 'Enter') go.onclick(); };
     }
     document.querySelectorAll('[data-code]').forEach(function (el) { el.onclick = function () { openDetail(el.dataset.code); }; });
-    document.querySelectorAll('#received [data-ann]').forEach(function (el) { el.onclick = function () { editDividend(el.dataset.ann); }; });
+    document.querySelectorAll('#received [data-ann], #expected [data-ann]').forEach(function (el) { el.onclick = function () { openDiv(el.dataset.ann); }; });
+    if ($('sayMic')) $('sayMic').onclick = function () { $('mic').onclick(); };
     document.querySelectorAll('[data-set]').forEach(function (el) {
-      el.onchange = function () { state.settings[el.dataset.set] = Number(el.value); save(); toast('已更新'); };
+      el.onchange = function () { var n = Number(el.value); if (!isFinite(n) || n < 0) { el.value = state.settings[el.dataset.set]; return toast('請輸入 0 以上的數字'); } state.settings[el.dataset.set] = n; save(); toast('已更新'); };
     });
     if ($('annAdd')) {
       $('annAdd').onclick = function () {
         var code = $('annCode').value.trim().toUpperCase();
         if (!STOCKS[code]) return toast('找不到代號 ' + code);
-        state.announcements.push({ id: 'u' + Date.now(), code: code, cash: Number($('annCash').value), stockRatio: Number($('annStock').value), exDate: $('annEx').value, payDate: $('annPay').value, src: '測試模擬' });
-        save(); tab = 'home'; render(); toast('已加入 ' + nameOf(code) + ' 配息公告');
+        var ann = { id: 'u' + Date.now(), code: code, cash: Number($('annCash').value) || 0, stockRatio: Number($('annStock').value) || 0, exDate: $('annEx').value, payDate: $('annPay').value, src: '測試模擬' };
+        if (!Core.validAnn(ann) || !(ann.cash > 0 || ann.stockRatio > 0)) return toast('請填除息日、發放日（不能早於除息日）和配息金額');
+        var dup = state.announcements.some(function (a) { return a.code === code && a.exDate === ann.exDate; });
+        state.announcements = state.announcements.filter(function (a) { return !(a.code === code && a.exDate === ann.exDate); });
+        state.announcements.push(ann);
+        save(); tab = 'home'; render(); toast((dup ? '已更新 ' : '已加入 ') + nameOf(code) + ' 配息公告');
       };
-      $('tSet').onclick = function () { state.testDate = $('tDate').value; save(); tab = 'home'; render(); };
+      $('tSet').onclick = function () { if (!/^\d{4}-\d{2}-\d{2}$/.test($('tDate').value)) return toast('請選日期'); state.testDate = $('tDate').value; save(); tab = 'home'; render(); };
       $('tClr').onclick = function () { state.testDate = ''; save(); render(); };
       $('reset').onclick = function () { if (confirm('清掉所有紀錄，回到示範資料？')) { state = fresh(); save(); render(); } };
     }
@@ -174,10 +212,10 @@
     if (!SR) { tab = 'home'; render(); $('sayText').focus(); toast('這個瀏覽器不支援直接聽，請按鍵盤上的麥克風說話'); return; }
     if (rec) { rec.stop(); return; }
     rec = new SR(); rec.lang = 'zh-TW'; rec.interimResults = false; rec.maxAlternatives = 1;
-    $('mic').classList.add('on'); toast('請說：今天買 00919 兩張 22.5 元');
+    $('mic').classList.add('on'); if ($('sayMic')) $('sayMic').textContent = '● 聽你說中…再按一下停止'; toast('請說：今天買 00919 兩張 22.5 元');
     rec.onresult = function (e) { heard(e.results[0][0].transcript); };
     rec.onerror = function (e) { toast(e.error === 'not-allowed' ? '請允許使用麥克風' : '沒聽清楚，再說一次'); };
-    rec.onend = function () { rec = null; $('mic').classList.remove('on'); };
+    rec.onend = function () { rec = null; $('mic').classList.remove('on'); if ($('sayMic')) $('sayMic').textContent = '🎙 按一下說話'; };
     rec.start();
   };
 

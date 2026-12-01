@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8">
+<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#6D28D9"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="息息相記"><title>息息相記｜台股配息自動記帳（測試站）</title>
@@ -20,7 +20,7 @@ main{padding:14px 14px 0}.card{background:var(--card);border-radius:16px;padding
 .btn{border:0;border-radius:12px;padding:12px 16px;font-size:16px;font-weight:700;background:var(--p);color:#fff}
 .btn.sec{background:#EDE9FE;color:var(--p)}.btn.full{width:100%}
 #mic{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(70px + env(safe-area-inset-bottom));width:76px;height:76px;border-radius:50%;border:0;background:var(--p);color:#fff;font-size:34px;box-shadow:0 6px 18px #6d28d966;z-index:5}
-#mic.on{background:#E11D48;animation:pulse 1s infinite}@keyframes pulse{50%{box-shadow:0 0 0 14px #e11d4833}}
+.talk{font-size:20px;padding:16px}#mic.on{background:#E11D48;animation:pulse 1s infinite}@keyframes pulse{50%{box-shadow:0 0 0 14px #e11d4833}}
 nav{position:fixed;bottom:0;left:0;right:0;background:#fff;display:flex;border-top:1px solid #eee;padding-bottom:env(safe-area-inset-bottom);z-index:4}
 nav button{flex:1;border:0;background:none;padding:12px 0 14px;font-size:14px;color:var(--mut)}nav button.on{color:var(--p);font-weight:800}
 .sheet{position:fixed;inset:0;background:#0006;display:none;align-items:flex-end;z-index:9}.sheet.show{display:flex}
@@ -42,5 +42,5 @@ nav button{flex:1;border:0;background:none;padding:12px 0 14px;font-size:14px;co
 <nav><button data-tab="home" class="on">首頁</button><button data-tab="hold">持股</button><button data-tab="set">設定</button></nav>
 <div class="sheet" id="sheet"><div class="box" id="sheetBox"></div></div>
 <div class="toast" id="toast"></div>
-<script src="stocks.js?v=3"></script><script src="demo.js?v=3"></script><script src="core.js?v=3"></script><script src="app.js?v=3"></script>
+<script src="stocks.js?v=4"></script><script src="demo.js?v=4"></script><script src="core.js?v=4"></script><script src="app.js?v=4"></script>
 </body></html>
