@@ -99,7 +99,7 @@
   function openConfirm(p) {
     var d = { date: p.date, side: p.side || 'buy', code: p.code || '', shares: p.shares || '', price: p.price || '' };
     function draw() {
-      var held = d.code ? Core.sharesBefore(state.trades, d.code, Core.addDays(d.date, 1)) : 0;
+      var held = d.code ? Core.holdingOn(state, d.code, d.date) : 0;
       var over = d.side === 'sell' && Number(d.shares) > held, future = d.date > today();
       var ok = d.side && d.code && STOCKS[d.code] && d.shares > 0 && d.price > 0 && !over && !future;
       var c = ok ? Core.calcCosts(d.side, d.code, Number(d.shares), Number(d.price), state.settings) : null;

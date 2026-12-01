@@ -61,12 +61,8 @@
   // ---------- 股票名稱對照 ----------
   var ALIAS = { '台積': '2330', '積電': '2330', '發哥': '2454', '鴻海': '2317', '國泰高股息': '00878', '元大高股息': '0056', '群益高息': '00919', '群益精選高息': '00919', '元大台灣50': '0050', '台灣50': '0050' };
   function findStock(text, stocks) {
-    var t = text.replace(/台/g, '台');
-    var m = t.match(/(?:^|[^\d.])(00\d{3,4}[A-Za-z]?|\d{4})(?![\d.])/g) || [];
-    for (var i = 0; i < m.length; i++) {
-      var code = m[i].replace(/^[^\d]/, '').toUpperCase();
-      if (stocks[code]) return { code: code, matched: code };
-    }
+    var t = text.replace(/臺/g, '台');
+    // 先比對名稱與別名（N2：「賣出玉山金 3150 股」的 3150 是股數，不是代號）
     var best = null;
     Object.keys(stocks).forEach(function (code) {
       var name = stocks[code][0].replace(/臺/g, '台');
@@ -76,7 +72,14 @@
     Object.keys(ALIAS).forEach(function (a) {
       if (t.indexOf(a) >= 0 && (!best || a.length > best.matched.length)) best = { code: ALIAS[a], matched: a };
     });
-    return best;
+    if (best) return best;
+    // 再找代號；緊貼「股／張／元／塊」的數字是數量或價格，跳過
+    var m = t.match(/(?:^|[^\d.])(00\d{3,4}[A-Za-z]?|\d{4})(?![\d.])(?!\s*[股張元塊])/g) || [];
+    for (var i = 0; i < m.length; i++) {
+      var code = m[i].replace(/^[^\d]/, '').toUpperCase();
+      if (stocks[code]) return { code: code, matched: code };
+    }
+    return null;
   }
 
   // ---------- 句子解析 ----------
@@ -257,7 +260,13 @@
     return { holdings: list, sum: sum, dividends: divs };
   }
 
+  // 某日收盤後的持股（含已入帳配股），給賣出上限用
+  function holdingOn(state, code, date) {
+    var h = portfolio(state, date, {}).holdings.filter(function (x) { return x.code === code; })[0];
+    return h ? h.shares : 0;
+  }
+
   var api = { DEFAULT_SETTINGS: DEFAULT_SETTINGS, parseSentence: parseSentence, calcCosts: calcCosts, cnToArabic: cnToArabic,
-    sharesBefore: sharesBefore, validAnn: validAnn, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
+    sharesBefore: sharesBefore, validAnn: validAnn, holdingOn: holdingOn, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);
