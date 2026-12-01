@@ -168,8 +168,9 @@
   document.querySelectorAll('nav button').forEach(function (b) { b.onclick = function () { tab = b.dataset.tab; render(); window.scrollTo(0, 0); }; });
 
   // ---------- 語音 ----------
-  var SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = null;
+  var rec = null;
   $('mic').onclick = function () {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) { tab = 'home'; render(); $('sayText').focus(); toast('這個瀏覽器不支援直接聽，請按鍵盤上的麥克風說話'); return; }
     if (rec) { rec.stop(); return; }
     rec = new SR(); rec.lang = 'zh-TW'; rec.interimResults = false; rec.maxAlternatives = 1;
