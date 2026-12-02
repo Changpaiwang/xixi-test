@@ -1,7 +1,7 @@
-const VERSION = 'sxj-v7';
-const FILES = ['./', 'index.html', 'app.js?v=7', 'core.js?v=7', 'stocks.js?v=7',
-  'demo.js?v=7', 'transfer.js?v=7', 'icon.svg', 'favicon.png', 'apple-touch-icon.png',
-  'icon-192.png', 'icon-512.png', 'manifest.webmanifest'];
+const VERSION = 'sxj-v8';
+const FILES = ['./', 'index.html', 'app.js?v=8', 'core.js?v=8', 'stocks.js?v=8',
+  'demo.js?v=8', 'transfer.js?v=8', 'icon.svg?v=8', 'favicon.png?v=8', 'apple-touch-icon.png?v=8',
+  'icon-192.png?v=8', 'icon-512.png', 'icon-maskable-512.png', 'manifest.webmanifest'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(VERSION).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));
