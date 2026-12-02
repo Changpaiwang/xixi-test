@@ -158,6 +158,16 @@
     return { amount: amount, fee: fee, tax: tax, net: net };
   }
 
+  function tradeCosts(trade, shares, settings) {
+    var cost = calcCosts(trade.side, trade.code, shares, trade.price, settings);
+    if (shares === trade.shares) {
+      if (Number.isFinite(trade.fee) && trade.fee >= 0) cost.fee = trade.fee;
+      if (Number.isFinite(trade.tax) && trade.tax >= 0) cost.tax = trade.tax;
+      cost.net = (trade.side === 'buy' ? -cost.amount : cost.amount) - cost.fee - cost.tax;
+    }
+    return cost;
+  }
+
   // ---------- 持股（某日之前） ----------
   function sharesBefore(trades, code, date) { // date 當天之前（不含）成交的持股
     return trades.reduce(function (n, t) {
@@ -226,9 +236,9 @@
         var t = e.t, p = get(t.code);
         // 賣超過持股：只認可賣股數（費稅也依可賣股數重算），避免已實現損益虛增
         var qty = t.side === 'sell' ? Math.min(t.shares, p.shares) : t.shares;
-        var c = calcCosts(t.side, t.code, qty, t.price, s);
+        var c = tradeCosts(t, qty, s);
         p.trades.push(Object.assign({}, t, c, qty !== t.shares ? { shares: qty, clipped: t.shares } : {}));
-        if (t.side === 'buy') { p.shares += qty; p.cost += c.amount + c.fee; p.invested += c.amount + c.fee; }
+        if (t.side === 'buy') { p.shares += qty; p.cost -= c.net; p.invested -= c.net; }
         else if (qty > 0) {
           var costOut = p.cost * qty / p.shares;
           p.realized += c.net - costOut; p.cost -= costOut; p.shares -= qty;
@@ -266,7 +276,7 @@
     return h ? h.shares : 0;
   }
 
-  var api = { DEFAULT_SETTINGS: DEFAULT_SETTINGS, parseSentence: parseSentence, calcCosts: calcCosts, cnToArabic: cnToArabic,
+  var api = { DEFAULT_SETTINGS: DEFAULT_SETTINGS, parseSentence: parseSentence, calcCosts: calcCosts, tradeCosts: tradeCosts, cnToArabic: cnToArabic,
     sharesBefore: sharesBefore, validAnn: validAnn, holdingOn: holdingOn, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

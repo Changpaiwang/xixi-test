@@ -11,10 +11,10 @@
   var nameOf = function (code) { return STOCKS[code] ? STOCKS[code][0] : code; };
 
   function fresh() {
-    return { trades: DEMO.trades.slice(), announcements: DEMO.announcements.slice(), overrides: {}, settings: Object.assign({}, Core.DEFAULT_SETTINGS), testDate: '' };
+    return { ...Transfer.blankState(), trades: DEMO.trades.slice(), announcements: DEMO.announcements.slice() };
   }
-  var state;
-  try { state = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch (e) { state = fresh(); }
+  var state, stored;
+  try { stored = localStorage.getItem(KEY); state = JSON.parse(stored) || fresh(); } catch (e) { state = fresh(); }
   state.settings = Object.assign({}, Core.DEFAULT_SETTINGS, state.settings);
   (function sanitize() {
     var D = /^\d{4}-\d{2}-\d{2}$/, C = /^[0-9A-Z]{4,6}$/, ID = /^[\w-]{1,40}$/;
@@ -30,7 +30,12 @@
     Object.keys(state.settings).forEach(function (k) { if (!num(state.settings[k])) state.settings[k] = Core.DEFAULT_SETTINGS[k]; });
     if (state.testDate && !D.test(state.testDate)) state.testDate = '';
   })();
-  function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+  function save(next = state) {
+    const serialized = JSON.stringify(next);
+    localStorage.setItem(KEY, serialized);
+    stored = serialized;
+    state = next;
+  }
   function today() { return state.testDate || Core.ymd(new Date()); }
   function prices() { var p = {}; Object.keys(STOCKS).forEach(function (k) { p[k] = STOCKS[k][1]; }); return p; }
   function toast(msg) { var t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(function () { t.style.display = 'none'; }, 2200); }
@@ -84,7 +89,7 @@
   function settings() {
     var s = state.settings;
     var f = function (k, label, step) { return '<label>' + label + '</label><input type="number" step="' + step + '" data-set="' + k + '" value="' + s[k] + '">'; };
-    return '<div class="card set"><h3>費率（可依券商與法規調整）</h3><div class="f">' +
+    return transferSettings() + '<div class="card set"><h3>費率（可依券商與法規調整）</h3><div class="f">' +
       f('feeDiscount', '手續費折數（6 折填 0.6）', '0.01') + f('minFee', '整股最低手續費（元）', '1') + f('minFeeOdd', '零股最低手續費（元）', '1') + f('feeRate', '手續費率', '0.000001') +
       f('taxStock', '股票證交稅', '0.0001') + f('taxEtf', 'ETF 證交稅', '0.0001') + f('taxBondEtf', '債券 ETF 證交稅', '0.0001') +
       f('nhiRate', '二代健保費率', '0.0001') + f('nhiThreshold', '健保扣費門檻（元）', '1') + f('wireFee', '股息匯費（元，同銀行可填 0）', '1') + '</div></div>' +
@@ -92,7 +97,125 @@
       '<label>每股配股</label><input id="annStock" type="number" step="0.001" value="0"><label>除息日</label><input id="annEx" type="date" value="2026-12-16"><label>發放日</label><input id="annPay" type="date" value="2027-01-14"></div>' +
       '<button class="btn full" id="annAdd">加入公告</button></div>' +
       '<div class="card"><h3>測試：把「今天」設成</h3><div class="say"><input id="tDate" type="date" value="' + (state.testDate || '') + '"><button class="btn" id="tSet">設定</button><button class="btn sec" id="tClr">回到真實日期</button></div></div>' +
-      '<div class="card"><button class="btn sec full" id="reset">重設為示範資料</button></div>';
+      '<div class="card legal" id="legal"><h3>免責聲明與資料出處</h3>' +
+      '<p>本工具提供交易記錄、股息整理及試算功能。顯示內容僅供記帳與資訊參考，不提供投資建議，也不推薦買進、賣出或持有任何有價證券。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。</p>' +
+      '<p>股票代號及收盤價的資料來源為臺灣證券交易所與證券櫃檯買賣中心的公開資料。測試站使用歷史收盤價快照，交易及配息公告為合成示範資料。</p>' +
+      '<p>交易、配息更正、費率及備份檔內容由本機瀏覽器處理。本站的備份與匯入功能不會將這些資料上傳至伺服器。請妥善保管匯出的檔案。</p>' + '</div>';
+  }
+
+  function transferSettings() {
+    return '<section class="card transfer"><h3>備份與交易資料</h3>' +
+      '<p class="k">備份包含交易、配息公告、股息更正、費率與測試日期。</p>' +
+      '<div class="grid"><button class="btn sec" id="backupOut">匯出完整備份</button>' +
+      '<button class="btn sec" id="backupIn">從備份還原</button>' +
+      '<button class="btn sec" id="csvOut">匯出交易 CSV</button>' +
+      '<button class="btn sec" id="csvIn">匯入交易 CSV</button></div>' +
+      '<p class="k">CSV 會新增交易。請使用 UTF-8，並保留代號開頭的 0。</p>' +
+      '<div id="transferResult" aria-live="polite"></div>' +
+      '<div class="grid"><button class="btn danger" id="clearData">清空本機資料</button>' +
+      '<button class="btn sec" id="reset">重設為示範資料</button></div></section>';
+  }
+
+  function transferMessage(message, errors = []) {
+    const target = $('transferResult');
+    target.replaceChildren();
+    const summary = document.createElement('p');
+    summary.textContent = message;
+    target.append(summary);
+    if (errors.length) {
+      const list = document.createElement('ol');
+      for (const error of errors) {
+        const item = document.createElement('li');
+        item.textContent = error;
+        list.append(item);
+      }
+      target.append(list);
+    }
+  }
+
+  function confirmTransfer(title, description, action, next, success) {
+    const dialog = $('transferDialog');
+    $('transferTitle').textContent = title;
+    $('transferDescription').textContent = description;
+    $('transferConfirm').textContent = action;
+    $('transferConfirm').onclick = () => {
+      dialog.close();
+      try {
+        if (localStorage.getItem(KEY) !== stored) {
+          transferMessage('其他分頁已更新資料。請重新整理後再操作。');
+          return;
+        }
+        save(next);
+      } catch {
+        transferMessage('無法寫入本機儲存空間，原有資料已保留。');
+        return;
+      }
+      render();
+      transferMessage(success);
+    };
+    dialog.showModal();
+  }
+
+  function downloadFile(filename, content, type) {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  function bindTransfers() {
+    const input = $('transferFile');
+    let fileRequest = 0;
+    function pickFile(mode, accept) {
+      fileRequest++;
+      input.accept = accept;
+      input.value = '';
+      input.dataset.mode = mode;
+      input.click();
+    }
+    input.onchange = async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const request = ++fileRequest;
+      const mode = input.dataset.mode;
+      try {
+        const content = await file.text();
+        if (request !== fileRequest || !$('transferResult')) return;
+        if (mode === 'backup') {
+          const next = Transfer.restoreBackup(content);
+          confirmTransfer('還原完整備份', '將以備份中的 ' + next.trades.length + ' 筆交易及 ' +
+            next.announcements.length + ' 筆公告與設定取代本機資料。', '確認還原', next, '已還原完整備份。');
+        } else {
+          const result = Transfer.parseTrades(content, state, today(), STOCKS);
+          if (result.errors.length) {
+            transferMessage('CSV 未匯入。請修正以下問題後重選檔案。', result.errors);
+            return;
+          }
+          const next = { ...state, trades: state.trades.concat(result.trades) };
+          confirmTransfer('匯入交易 CSV', '將新增 ' + result.trades.length +
+            ' 筆交易。請確認這些交易還沒匯入。', '確認匯入', next, '已匯入 ' + result.trades.length + ' 筆交易。');
+        }
+      } catch (error) {
+        if (request === fileRequest && $('transferResult')) {
+          transferMessage(mode === 'backup' && error instanceof Error && !(error instanceof DOMException)
+            ? error.message : '無法讀取檔案，請檢查檔案後重試。');
+        }
+      }
+    };
+    $('backupOut').onclick = () => {
+      downloadFile('息息相記-備份-' + today() + '.json', Transfer.exportBackup(state), 'application/json');
+    };
+    $('csvOut').onclick = () => {
+      downloadFile('息息相記-交易-' + today() + '.csv', Transfer.exportTrades(state), 'text/csv;charset=utf-8');
+    };
+    $('backupIn').onclick = () => pickFile('backup', '.json,application/json');
+    $('csvIn').onclick = () => pickFile('csv', '.csv,text/csv');
+    $('clearData').onclick = () => confirmTransfer('清空本機資料', '將刪除本機所有交易、配息公告、股息更正與設定。請先匯出備份。', '確認清空', Transfer.blankState(), '已清空本機資料。');
+    $('reset').onclick = () => confirmTransfer('重設為示範資料', '將以合成示範資料取代本機所有紀錄與設定。請先匯出備份。', '確認重設', fresh(), '已重設為示範資料。');
   }
 
   // ---------- 確認畫面 ----------
@@ -101,7 +224,7 @@
     function draw() {
       var held = d.code ? Core.holdingOn(state, d.code, d.date) : 0;
       var over = d.side === 'sell' && Number(d.shares) > held, future = d.date > today();
-      var ok = d.side && d.code && STOCKS[d.code] && d.shares > 0 && d.price > 0 && !over && !future;
+      var ok = d.side && Object.hasOwn(STOCKS, d.code) && Number.isSafeInteger(d.shares) && d.shares > 0 && Number.isFinite(d.price) && d.price > 0 && d.shares * d.price <= Number.MAX_SAFE_INTEGER && Transfer.validDate(d.date) && !over && !future;
       var c = ok ? Core.calcCosts(d.side, d.code, Number(d.shares), Number(d.price), state.settings) : null;
       var warn = [];
       if (p.missing && p.missing.length) warn.push('沒聽到：' + p.missing.join('、') + '，請補上');
@@ -187,6 +310,7 @@
     document.querySelectorAll('[data-set]').forEach(function (el) {
       el.onchange = function () { var n = Number(el.value); if (!isFinite(n) || n < 0) { el.value = state.settings[el.dataset.set]; return toast('請輸入 0 以上的數字'); } state.settings[el.dataset.set] = n; save(); toast('已更新'); };
     });
+    if ($('backupOut')) bindTransfers();
     if ($('annAdd')) {
       $('annAdd').onclick = function () {
         var code = $('annCode').value.trim().toUpperCase();
@@ -200,7 +324,6 @@
       };
       $('tSet').onclick = function () { if (!/^\d{4}-\d{2}-\d{2}$/.test($('tDate').value)) return toast('請選日期'); state.testDate = $('tDate').value; save(); tab = 'home'; render(); };
       $('tClr').onclick = function () { state.testDate = ''; save(); render(); };
-      $('reset').onclick = function () { if (confirm('清掉所有紀錄，回到示範資料？')) { state = fresh(); save(); render(); } };
     }
   }
   document.querySelectorAll('nav button').forEach(function (b) { b.onclick = function () { tab = b.dataset.tab; render(); window.scrollTo(0, 0); }; });
@@ -220,6 +343,6 @@
   };
 
   window.App = { heard: heard, state: function () { return state; } };
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(error => console.error('無法啟用離線模式', error));
   render();
 })();

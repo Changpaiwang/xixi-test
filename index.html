@@ -7,8 +7,8 @@
 :root{--p:#6D28D9;--up:#E11D48;--down:#059669;--bg:#F5F3FF;--card:#fff;--mut:#6b7280}
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang TC","Noto Sans TC",sans-serif;background:var(--bg);color:#111;padding-bottom:calc(84px + env(safe-area-inset-bottom))}
 header{background:var(--p);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 16px 14px;display:flex;align-items:center;gap:10px}
-header img{width:30px;height:30px;border-radius:8px}header b{font-size:19px}header small{margin-left:auto;opacity:.85;font-size:12px}
-.demo{background:#FEF3C7;color:#92400E;font-size:12px;padding:6px 16px}
+header img{width:30px;height:30px;border-radius:8px}header b{font-size:19px}header small{opacity:.85;font-size:12px}
+header #today{margin-left:auto}.demo{background:#FEF3C7;color:#92400E;font-size:12px;padding:6px 16px}
 main{padding:14px 14px 0}.card{background:var(--card);border-radius:16px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px #0000000d}
 .k{font-size:13px;color:var(--mut)}.v{font-size:28px;font-weight:800;margin-top:2px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .up{color:var(--up)}.down{color:var(--down)}h3{margin:4px 0 10px;font-size:16px}
@@ -34,13 +34,30 @@ nav button{flex:1;border:0;background:none;padding:12px 0 14px;font-size:14px;co
 .row2{display:flex;gap:8px}.row2 .btn{flex:1}.toast{position:fixed;top:20px;left:50%;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:12px;z-index:20;display:none}
 .set .f{grid-template-columns:1fr 110px}.empty{color:var(--mut);font-size:14px;padding:8px 0}
 .bar{height:8px;background:#eee;border-radius:4px;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;background:#F59E0B}
+.transfer p,.legal p{line-height:1.55;margin:8px 0 12px}.legal p{font-size:14px}
+.transfer .btn,dialog .btn{min-height:44px;padding:10px 6px;font-size:15px}
+.transfer .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.btn.danger{background:#FEE2E2;color:#991B1B}
+#transferResult:not(:empty){background:#F5F3FF;border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:14px}
+#transferResult p{margin:0}#transferResult ol{margin:8px 0 0;padding-left:0;list-style:none;max-height:220px;overflow:auto}
+#transferResult li+li{margin-top:6px}
+dialog{width:min(420px,calc(100% - 28px));border:0;border-radius:16px;padding:16px;color:#111}
+dialog p{line-height:1.55}dialog::backdrop{background:#0006}
 </style></head><body>
-<header><img src="icon.svg" alt=""><b>息息相記</b><small id="today"></small></header>
-<div class="demo">測試站：裡面的持股和配息公告都是合成資料，資料只存在這支手機。</div>
+<header><img src="icon.svg" alt=""><b>息息相記</b><small>v0.2.2</small><small id="today"></small></header>
+<div class="demo">測試站：裡面的持股和配息公告都是合成資料，請只使用合成資料，紀錄存於這個瀏覽器。</div>
 <main id="view"></main>
 <button id="mic" aria-label="按一下說話">🎙</button>
 <nav><button data-tab="home" class="on">首頁</button><button data-tab="hold">持股</button><button data-tab="set">設定</button></nav>
 <div class="sheet" id="sheet"><div class="box" id="sheetBox"></div></div>
 <div class="toast" id="toast"></div>
-<script src="stocks.js?v=5"></script><script src="demo.js?v=5"></script><script src="core.js?v=5"></script><script src="app.js?v=5"></script>
+<input type="file" id="transferFile" hidden>
+<dialog id="transferDialog" aria-labelledby="transferTitle" aria-describedby="transferDescription">
+  <h3 id="transferTitle"></h3><p id="transferDescription"></p>
+  <form method="dialog" class="row2">
+    <button class="btn sec" autofocus>取消</button>
+    <button class="btn" type="button" id="transferConfirm"></button>
+  </form>
+</dialog>
+<script src="stocks.js?v=6"></script><script src="demo.js?v=6"></script><script src="core.js?v=6"></script><script src="transfer.js?v=6"></script><script src="app.js?v=6"></script>
 </body></html>

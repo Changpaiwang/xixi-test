@@ -1,0 +1,168 @@
+/* 備份及 CSV 轉換僅在裝置上執行。 */
+(function (root, Core) {
+  'use strict';
+
+  const columns = ['日期', '代號', '買/賣', '股數', '價格', '手續費', '稅'];
+  const codePattern = /^[0-9A-Z]{4,6}$/;
+  const idPattern = /^[\w-]{1,40}$/;
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const money = value => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
+  const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
+  const validDate = value => matches(value, /^\d{4}-\d{2}-\d{2}$/) &&
+    new Date(value).toJSON()?.slice(0, 10) === value;
+  const optionalMoney = (row, keys) => keys.every(key => row[key] === undefined || money(row[key]));
+
+  function blankState() {
+    return { trades: [], announcements: [], overrides: {}, settings: { ...Core.DEFAULT_SETTINGS }, testDate: '' };
+  }
+
+  function exportBackup(state) {
+    return JSON.stringify({ format: 'sxj-backup', version: 1, state }, null, 2);
+  }
+
+  function restoreBackup(text) {
+    let file;
+    try { file = JSON.parse(text.replace(/^\uFEFF/, '')); }
+    catch { throw new Error('備份檔的 JSON 格式有誤。'); }
+    if (!record(file) || file.format !== 'sxj-backup' || file.version !== 1 || !record(file.state)) {
+      throw new Error('請選擇息息相記匯出的第 1 版 JSON 備份。');
+    }
+    const state = file.state;
+    if (!Array.isArray(state.trades) || !Array.isArray(state.announcements) || !record(state.overrides) ||
+        !record(state.settings) || !(state.testDate === '' || validDate(state.testDate))) {
+      throw new Error('備份缺少交易、公告、股息更正、費率或測試日期，或其格式有誤。');
+    }
+    function verifyRows(rows, label, valid) {
+      const ids = new Set();
+      rows.forEach((row, index) => {
+        if (!record(row) || !matches(row.id, idPattern) || ids.has(row.id) ||
+            !matches(row.code, codePattern) || !valid(row)) {
+          throw new Error('備份的第 ' + (index + 1) + ' 筆' + label + '格式有誤或編號重複。');
+        }
+        ids.add(row.id);
+      });
+    }
+    verifyRows(state.trades, '交易', row => validDate(row.date) && ['buy', 'sell'].includes(row.side) &&
+      money(row.shares) && row.shares > 0 && money(row.price) && row.price > 0 &&
+      money(row.shares * row.price) && optionalMoney(row, ['fee', 'tax']));
+    verifyRows(state.announcements, '公告', row => validDate(row.exDate) && validDate(row.payDate) &&
+      Core.validAnn(row) && optionalMoney(row, ['cash', 'stockRatio', 'nhiPerShare', 'wireFee']) &&
+      (row.src === undefined || typeof row.src === 'string'));
+    if (Object.entries(state.overrides).some(([id, amount]) => !idPattern.test(id) || !money(amount))) {
+      throw new Error('備份中有無效的股息更正金額。');
+    }
+    if (Object.keys(Core.DEFAULT_SETTINGS).some(key => !Object.hasOwn(state.settings, key) || !money(state.settings[key])) ||
+        Object.values(state.settings).some(value => !money(value))) {
+      throw new Error('備份中的費率設定不完整或格式有誤。');
+    }
+    return state;
+  }
+
+  function exportTrades(state) {
+    const rows = state.trades.map(trade => {
+      const { fee, tax } = Core.tradeCosts(trade, trade.shares, state.settings);
+      return [trade.date, trade.code, trade.side === 'buy' ? '買' : '賣', trade.shares, trade.price, fee, tax];
+    });
+    return '\uFEFF' + [columns, ...rows].map(row => row.join(',')).join('\r\n') + '\r\n';
+  }
+
+  function csvRows(text) {
+    const rows = [];
+    let cells = [], value = '', mode = 'start', error = '', line = 1, start = 1;
+    function endCell() {
+      cells.push(value.trim());
+      value = '';
+      mode = 'start';
+    }
+    function endRow() {
+      endCell();
+      if (error || cells.length > 1 || cells[0] !== '') rows.push({ line: start, cells, error });
+      cells = [];
+      error = '';
+      start = line + 1;
+    }
+    for (const ch of text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')) {
+      if (ch === '\n') {
+        if (mode === 'quoted') error = '引號未關閉';
+        endRow();
+      } else if (mode === 'quoted') {
+        if (ch === '"') mode = 'closed';
+        else value += ch;
+      } else if (ch === ',') {
+        endCell();
+      } else if (ch === '"' && (mode === 'start' || mode === 'closed')) {
+        if (mode === 'closed') value += '"';
+        mode = 'quoted';
+      } else {
+        if (ch === '"' || mode === 'closed') error = '引號格式有誤';
+        value += ch;
+        mode = 'plain';
+      }
+      if (ch === '\n') line++;
+    }
+    if (mode === 'quoted') error = '引號未關閉';
+    endRow();
+    return rows;
+  }
+
+  function parseTrades(text, state, today, stocks) {
+    const rows = csvRows(text);
+    const header = rows.shift();
+    if (!header || header.error || header.cells.length !== columns.length ||
+        header.cells.some((value, index) => value !== columns[index])) {
+      return { trades: [], errors: ['第 ' + (header?.line || 1) + ' 列：欄名依序應為「' + columns.join('、') + '」。'] };
+    }
+    if (!rows.length) return { trades: [], errors: ['檔案沒有交易明細。'] };
+
+    const trades = [], errors = new Map(), importedLines = new Map();
+    const direction = new Map([['買', 'buy'], ['買進', 'buy'], ['buy', 'buy'], ['賣', 'sell'], ['賣出', 'sell'], ['sell', 'sell']]);
+    const decimal = value => /^(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && money(Number(value));
+
+    for (const row of rows) {
+      const issues = [];
+      const [date, rawCode, action, shares, price, fee, tax] = row.cells;
+      if (row.error) issues.push(row.error);
+      else if (row.cells.length !== columns.length) issues.push('必須有 7 欄');
+      else {
+        if (!validDate(date) || date > today) issues.push('日期無效或晚於目前日期（使用 YYYY-MM-DD）');
+        if (!matches(rawCode, /^[0-9a-z]{4,6}$/i) || !Object.hasOwn(stocks, rawCode.toUpperCase())) issues.push('找不到代號，請保留開頭的 0');
+        if (!direction.has(action)) issues.push('買/賣須填買或賣');
+        if (!decimal(shares) || !Number.isSafeInteger(Number(shares)) || Number(shares) <= 0) issues.push('股數須為正整數');
+        if (!decimal(price) || Number(price) <= 0 || !money(Number(shares) * Number(price))) issues.push('價格或成交金額無效');
+        if (!decimal(fee)) issues.push('手續費須為 0 以上的數字');
+        if (!decimal(tax)) issues.push('稅須為 0 以上的數字');
+      }
+      if (issues.length) {
+        errors.set(row.line, issues.join('、'));
+        continue;
+      }
+      const id = 'c' + globalThis.crypto.randomUUID();
+      trades.push({ id, date, code: rawCode.toUpperCase(), side: direction.get(action),
+        shares: Number(shares), price: Number(price), fee: Number(fee), tax: Number(tax) });
+      importedLines.set(id, row.line);
+    }
+    // 有格式錯誤時先讓使用者修正整份檔案，避免錯誤的買進列引發後續賣出誤報。
+    if (!errors.size) {
+      const clippedTrades = snapshot => Core.portfolio(snapshot, today, {}).holdings.flatMap(h =>
+        h.trades.filter(t => t.clipped !== undefined));
+      const previous = new Map(clippedTrades(state).map(t => [t.id, t.shares]));
+      for (const trade of clippedTrades({ ...state, trades: state.trades.concat(trades) })) {
+        const line = importedLines.get(trade.id);
+        if (line) errors.set(line, '賣出 ' + trade.clipped + ' 股，但當時可賣 ' + trade.shares + ' 股');
+        else if (!previous.has(trade.id) || trade.shares < previous.get(trade.id)) {
+          const priorSale = trades.find(t => t.code === trade.code && t.side === 'sell' && t.date < trade.date);
+          if (priorSale) errors.set(importedLines.get(priorSale.id),
+            '匯入後，既有 ' + trade.date + ' 的 ' + trade.code + ' 賣出紀錄將超過可賣股數');
+        }
+      }
+    }
+    return {
+      trades: errors.size ? [] : trades,
+      errors: Array.from(errors).sort(([a], [b]) => a - b).map(([line, error]) => '第 ' + line + ' 列：' + error + '。')
+    };
+  }
+
+  const api = { blankState, exportBackup, restoreBackup, exportTrades, parseTrades, validDate };
+  if (typeof module !== 'undefined') module.exports = api;
+  else root.Transfer = api;
+})(this, typeof module !== 'undefined' ? require('./core.js') : Core);
