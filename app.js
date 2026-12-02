@@ -101,7 +101,7 @@
       '<p>本工具為個人交易記錄、股息整理與試算工具。顯示內容（含預估股息、稅費及含息報酬）僅依您輸入的資料與公開公告計算，供記帳與資訊參考，並非證券投資顧問服務，不提供投資建議，也不推薦買進、賣出或持有任何有價證券。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。本工具不保證資料與計算結果正確、完整或即時。</p>' +
       '<p>資料來源：政府資料開放平臺「個股日成交資訊」（臺灣證券交易所，資料集 https://data.gov.tw/dataset/11549）及「上櫃股票行情」（證券櫃檯買賣中心，資料集 https://data.gov.tw/dataset/11370），提供機關：金融監督管理委員會證券期貨局。此開放資料依政府資料開放授權條款（Open Government Data License）第 1 版進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license。本工具顯示之股票代號、名稱及收盤價，取自上述資料的歷史收盤價快照（上市資料日 115/11/30、上櫃資料日 115/12/01），並非即時行情，可能延遲或有誤。</p>' +
       '<p>本工具為獨立第三方產品，與臺灣證券交易所、證券櫃檯買賣中心及資料提供機關無關，亦未獲其推薦、同意、許可或核准。</p>' +
-      '<p>測試站的交易及配息公告為合成示範資料，不代表任何真實持股或公告。</p>' +
+      '<p>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。</p>' +
       '<p>交易、配息更正、費率及備份檔內容由本機瀏覽器處理。本站的備份與匯入功能不會將這些資料上傳至伺服器。資料存放在本機瀏覽器，清除瀏覽器資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。</p>' + '</div>';
   }
 
@@ -159,6 +159,7 @@
   }
 
   function downloadFile(filename, content, type) {
+    if (window.XixiNative) { window.XixiNative.saveFile(filename, String(type).split(';')[0], content); return; }
     const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement('a');
     link.href = url;
@@ -339,12 +340,16 @@
     rec = new SR(); rec.lang = 'zh-TW'; rec.interimResults = false; rec.maxAlternatives = 1;
     $('mic').classList.add('on'); if ($('sayMic')) $('sayMic').textContent = '● 聽你說中…再按一下停止'; toast('請說：今天買 00919 兩張 22.5 元');
     rec.onresult = function (e) { heard(e.results[0][0].transcript); };
-    rec.onerror = function (e) { toast(e.error === 'not-allowed' ? '請允許使用麥克風' : '沒聽清楚，再說一次'); };
+    rec.onerror = function (e) {
+      var m = { 'not-allowed': '沒有麥克風權限，請改用下方文字輸入（或到系統設定→應用程式→息息相記→權限開啟）', 'service-not-allowed': '這台裝置沒有語音辨識服務，請改用文字輸入', network: '語音辨識需要網路，請改用文字輸入' }[e.error];
+      toast(m || '沒聽清楚，再說一次');
+      if (m) { if (tab !== 'home') { tab = 'home'; render(); } if ($('sayText')) $('sayText').focus(); }
+    };
     rec.onend = function () { rec = null; $('mic').classList.remove('on'); if ($('sayMic')) $('sayMic').textContent = '🎙 按一下說話'; };
     rec.start();
   };
 
   window.App = { heard: heard, state: function () { return state; } };
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(error => console.error('無法啟用離線模式', error));
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.XixiNative) navigator.serviceWorker.register('sw.js').catch(error => console.error('無法啟用離線模式', error));
   render();
 })();
