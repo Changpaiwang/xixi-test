@@ -76,7 +76,7 @@
     }
     function endRow() {
       endCell();
-      if (error || cells.length > 1 || cells[0] !== '') rows.push({ line: start, cells, error });
+      if (error || cells.some(cell => cell !== '')) rows.push({ line: start, cells, error });
       cells = [];
       error = '';
       start = line + 1;
@@ -110,7 +110,8 @@
     const header = rows.shift();
     if (!header || header.error || header.cells.length !== columns.length ||
         header.cells.some((value, index) => value !== columns[index])) {
-      return { trades: [], errors: ['第 ' + (header?.line || 1) + ' 列：欄名依序應為「' + columns.join('、') + '」。'] };
+      const garbled = text.includes('\uFFFD') ? '檔案疑似不是 UTF-8 編碼（例如 Big5），請在 Excel 另存為「CSV UTF-8（逗號分隔）」。' : '';
+      return { trades: [], errors: ['第 ' + (header?.line || 1) + ' 列：欄名依序應為「' + columns.join('、') + '」。' + garbled] };
     }
     if (!rows.length) return { trades: [], errors: ['檔案沒有交易明細。'] };
 
@@ -120,17 +121,27 @@
 
     for (const row of rows) {
       const issues = [];
-      const [date, rawCode, action, shares, price, fee, tax] = row.cells;
+      const [rawDate, cellCode, action, shares, price, fee, tax] = row.cells;
+      let date = rawDate, rawCode = cellCode;
       if (row.error) issues.push(row.error);
-      else if (row.cells.length !== columns.length) issues.push('必須有 7 欄');
-      else {
-        if (!validDate(date) || date > today) issues.push('日期無效或晚於目前日期（使用 YYYY-MM-DD）');
-        if (!matches(rawCode, /^[0-9a-z]{4,6}$/i) || !Object.hasOwn(stocks, rawCode.toUpperCase())) issues.push('找不到代號，請保留開頭的 0');
+      else if (row.cells.length !== columns.length) {
+        issues.push('必須有 7 欄' + (row.cells.length > columns.length ? '（若數字含千分位逗號，請拿掉千分位逗號）' : ''));
+      } else {
+        const slash = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(rawDate);
+        if (slash) date = slash[1] + '-' + slash[2].padStart(2, '0') + '-' + slash[3].padStart(2, '0');
+        if (!validDate(date) || date > today) issues.push('日期無效或晚於目前日期（使用 YYYY-MM-DD 或 YYYY/M/D）');
+        if (/^\d{1,3}$/.test(cellCode)) {
+          const found = [4, 5, 6].map(n => cellCode.padStart(n, '0')).filter(c => Object.hasOwn(stocks, c));
+          if (found.length === 1) rawCode = found[0];
+          else issues.push('代號「' + cellCode + '」疑似被 Excel 去掉開頭的 0，' + (found.length ? '有多個可能（' + found.join('、') + '），' : '') + '請補回完整代號');
+        } else if (!matches(rawCode, /^[0-9a-z]{4,6}$/i) || !Object.hasOwn(stocks, rawCode.toUpperCase())) issues.push('找不到代號，請保留開頭的 0');
         if (!direction.has(action)) issues.push('買/賣須填買或賣');
-        if (!decimal(shares) || !Number.isSafeInteger(Number(shares)) || Number(shares) <= 0) issues.push('股數須為正整數');
-        if (!decimal(price) || Number(price) <= 0 || !money(Number(shares) * Number(price))) issues.push('價格或成交金額無效');
-        if (!decimal(fee)) issues.push('手續費須為 0 以上的數字');
-        if (!decimal(tax)) issues.push('稅須為 0 以上的數字');
+        const grouped = value => /^\d{1,3}(,\d{3})+$/.test(value);
+        if (grouped(shares) || grouped(price) || grouped(fee) || grouped(tax)) issues.push('請拿掉千分位逗號');
+        else if (!decimal(shares) || !Number.isSafeInteger(Number(shares)) || Number(shares) <= 0) issues.push('股數須為正整數');
+        if (!grouped(price) && (!decimal(price) || Number(price) <= 0 || !money(Number(shares) * Number(price)))) issues.push('價格或成交金額無效');
+        if (!grouped(fee) && !decimal(fee)) issues.push('手續費須為 0 以上的數字');
+        if (!grouped(tax) && !decimal(tax)) issues.push('稅須為 0 以上的數字');
       }
       if (issues.length) {
         errors.set(row.line, issues.join('、'));
@@ -156,7 +167,11 @@
         }
       }
     }
+    const key = t => [t.date, t.code, t.side, t.shares, t.price].join('|');
+    const seen = new Set(state.trades.map(key));
+    const duplicates = errors.size ? 0 : trades.filter(t => seen.has(key(t))).length;
     return {
+      duplicates,
       trades: errors.size ? [] : trades,
       errors: Array.from(errors).sort(([a], [b]) => a - b).map(([line, error]) => '第 ' + line + ' 列：' + error + '。')
     };

@@ -80,10 +80,10 @@
       '<div class="card"><h3>持股 ' + list.length + ' 檔</h3>' + list.map(function (h) {
       var rp = h.recoveredPct || 0;
       return '<div class="item" data-code="' + h.code + '"><div class="l" style="flex:1"><b>' + esc(nameOf(h.code)) + ' ' + h.code + '</b>' +
-        '<span>' + fmt(h.shares) + ' 股・均價 ' + h.avgCost.toFixed(2) + '・現價 ' + h.price + '</span>' +
+        '<span>' + fmt(h.shares) + ' 股・均價 ' + h.avgCost.toFixed(2) + '・收盤價 ' + h.price + '</span>' +
         '<span style="display:block">已領股息 ' + fmt(h.divNet) + '・成本已回收 ' + pct(h.recoveredPct) + '</span><div class="bar"><i style="width:' + Math.min(100, rp * 100) + '%"></i></div></div>' +
         '<div class="r" style="margin-left:12px"><div>' + fmt(h.mv) + '</div><div class="' + cls(h.totalReturn) + '" style="font-size:13px">含息 ' + sign(h.totalReturn) + '<br>' + pct(h.totalReturnPct) + '</div></div></div>';
-    }).join('') + '</div><div class="k" style="padding:0 4px 12px">現價：證交所 115/11/30、櫃買中心 115/12/01 收盤價。含息報酬＝未實現＋已實現＋已領股息（扣健保與匯費）。</div>';
+    }).join('') + '</div><div class="k" style="padding:0 4px 12px">收盤價：證交所 115/11/30、櫃買中心 115/12/01 資料日（非即時行情）。含息報酬＝未實現＋已實現＋已領股息（扣健保與匯費）。</div>';
   }
 
   function settings() {
@@ -98,9 +98,11 @@
       '<button class="btn full" id="annAdd">加入公告</button></div>' +
       '<div class="card"><h3>測試：把「今天」設成</h3><div class="say"><input id="tDate" type="date" value="' + (state.testDate || '') + '"><button class="btn" id="tSet">設定</button><button class="btn sec" id="tClr">回到真實日期</button></div></div>' +
       '<div class="card legal" id="legal"><h3>免責聲明與資料出處</h3>' +
-      '<p>本工具提供交易記錄、股息整理及試算功能。顯示內容僅供記帳與資訊參考，不提供投資建議，也不推薦買進、賣出或持有任何有價證券。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。</p>' +
-      '<p>股票代號及收盤價的資料來源為臺灣證券交易所與證券櫃檯買賣中心的公開資料。測試站使用歷史收盤價快照，交易及配息公告為合成示範資料。</p>' +
-      '<p>交易、配息更正、費率及備份檔內容由本機瀏覽器處理。本站的備份與匯入功能不會將這些資料上傳至伺服器。請妥善保管匯出的檔案。</p>' + '</div>';
+      '<p>本工具為個人交易記錄、股息整理與試算工具。顯示內容（含預估股息、稅費及含息報酬）僅依您輸入的資料與公開公告計算，供記帳與資訊參考，並非證券投資顧問服務，不提供投資建議，也不推薦買進、賣出或持有任何有價證券。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。本工具不保證資料與計算結果正確、完整或即時。</p>' +
+      '<p>資料來源：政府資料開放平臺「個股日成交資訊」（臺灣證券交易所，資料集 https://data.gov.tw/dataset/11549）及「上櫃股票行情」（證券櫃檯買賣中心，資料集 https://data.gov.tw/dataset/11370），提供機關：金融監督管理委員會證券期貨局。此開放資料依政府資料開放授權條款（Open Government Data License）第 1 版進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license。本工具顯示之股票代號、名稱及收盤價，取自上述資料的歷史收盤價快照（上市資料日 115/11/30、上櫃資料日 115/12/01），並非即時行情，可能延遲或有誤。</p>' +
+      '<p>本工具為獨立第三方產品，與臺灣證券交易所、證券櫃檯買賣中心及資料提供機關無關，亦未獲其推薦、同意、許可或核准。</p>' +
+      '<p>測試站的交易及配息公告為合成示範資料，不代表任何真實持股或公告。</p>' +
+      '<p>交易、配息更正、費率及備份檔內容由本機瀏覽器處理。本站的備份與匯入功能不會將這些資料上傳至伺服器。資料存放在本機瀏覽器，清除瀏覽器資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。</p>' + '</div>';
   }
 
   function transferSettings() {
@@ -110,7 +112,7 @@
       '<button class="btn sec" id="backupIn">從備份還原</button>' +
       '<button class="btn sec" id="csvOut">匯出交易 CSV</button>' +
       '<button class="btn sec" id="csvIn">匯入交易 CSV</button></div>' +
-      '<p class="k">CSV 會新增交易。請使用 UTF-8，並保留代號開頭的 0。</p>' +
+      '<p class="k">CSV 只含買賣，不含配息與配股；換手機請用完整備份。CSV 會新增交易，請存成「CSV UTF-8」，並保留代號開頭的 0。</p>' +
       '<div id="transferResult" aria-live="polite"></div>' +
       '<div class="grid"><button class="btn danger" id="clearData">清空本機資料</button>' +
       '<button class="btn sec" id="reset">重設為示範資料</button></div></section>';
@@ -197,7 +199,7 @@
           }
           const next = { ...state, trades: state.trades.concat(result.trades) };
           confirmTransfer('匯入交易 CSV', '將新增 ' + result.trades.length +
-            ' 筆交易。請確認這些交易還沒匯入。', '確認匯入', next, '已匯入 ' + result.trades.length + ' 筆交易。');
+            ' 筆交易。' + (result.duplicates ? '其中 ' + result.duplicates + ' 筆與現有交易相同，疑似重複匯入。' : '請確認這些交易還沒匯入。'), '確認匯入', next, '已匯入 ' + result.trades.length + ' 筆交易。');
         }
       } catch (error) {
         if (request === fileRequest && $('transferResult')) {

@@ -1,6 +1,6 @@
-const VERSION = 'sxj-v6';
-const FILES = ['./', 'index.html', 'app.js?v=6', 'core.js?v=6', 'stocks.js?v=6',
-  'demo.js?v=6', 'transfer.js?v=6', 'icon.svg', 'favicon.png', 'apple-touch-icon.png',
+const VERSION = 'sxj-v7';
+const FILES = ['./', 'index.html', 'app.js?v=7', 'core.js?v=7', 'stocks.js?v=7',
+  'demo.js?v=7', 'transfer.js?v=7', 'icon.svg', 'favicon.png', 'apple-touch-icon.png',
   'icon-192.png', 'icon-512.png', 'manifest.webmanifest'];
 
 self.addEventListener('install', event => {
