@@ -84,7 +84,7 @@
   }
 
   // ---------- 句子解析 ----------
-  // 例：「今天買 00919 兩張，22.5 元」「賣出台積電 100 股 1050」
+  // 例：「今天買〔代號〕兩張，22.5 元」「賣出台積電 100 股 1050」
   function parseSentence(raw, stocks, today) {
     var out = { raw: raw, date: today, side: null, code: null, shares: null, price: null, missing: [] };
     var text = toHalf(String(raw || '')).replace(/(\d),(\d{3})/g, '$1$2').trim();

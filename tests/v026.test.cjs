@@ -14,11 +14,11 @@ test('舊資料（沒有帳戶、類別）自動歸預設帳戶，結果與升�
   const legacy = { ...Transfer.blankState(), trades: DEMO.trades.slice(), announcements: DEMO.announcements.slice() };
   delete legacy.accounts;
   const withAccounts = { ...legacy, accounts: [{ id: 'b1', name: '券商B' }] };
-  const a = Core.portfolio(legacy, today, { 2330: 1000, '00919': 20, '0056': 40, 2884: 30 });
-  const b = Core.portfolio(withAccounts, today, { 2330: 1000, '00919': 20, '0056': 40, 2884: 30 });
+  const a = Core.portfolio(legacy, today, { 8883: 1000, 8881: 20, 8882: 40, 8884: 30 });
+  const b = Core.portfolio(withAccounts, today, { 8883: 1000, 8881: 20, 8882: 40, 8884: 30 });
   assert.deepEqual(a.sum, b.sum);
   assert.equal(a.holdings.length, 4);
-  assert.equal(a.holdings.find(h => h.code === '00919').shares, 16000);
+  assert.equal(a.holdings.find(h => h.code === '8881').shares, 16000);
   assert.deepEqual(Core.portfolio(withAccounts, today, {}, 'b1').holdings, []);
 });
 
@@ -156,7 +156,40 @@ test('P3-3：匯入的交易依目前當沖折數重算，報表與設定一致'
   const flipped = { ...state, settings: { ...state.settings, dayTradeTaxFactor: 1 } };
   assert.notEqual(Core.annualReport(flipped, today, 2026).intraday, profit);
   // 人工改過的稅仍保留
-  const custom = csv.replace(/(賣,1000,510,)\d+,\d+/, '$1' + '10,7');
+  // （v0.2.8 起要在「手動」欄標記才算人工指定）
+  const custom = csv.replace(/(賣,1000,510,)\d+,\d+(,[^,\r\n]+,[^,\r\n]+),/, '$1' + '10,7$2,稅');
   const kept = Transfer.parseTrades(custom, target, today, STOCKS).trades.find(t => t.side === 'sell');
   assert.equal(kept.tax, 7);
+});
+
+test('v0.2.8：CSV「手動」欄只鎖有標記的手續費與稅（QA 的 C、D 兩項）', () => {
+  const day = factor => ({ ...base(), settings: { ...Core.DEFAULT_SETTINGS, dayTradeTaxFactor: factor }, trades: [
+    { id: 'b1', date: '2026-03-02', code: '2330', side: 'buy', shares: 1000, price: 500, kind: 'intraday' },
+    { id: 's1', date: '2026-03-02', code: '2330', side: 'sell', shares: 1000, price: 510, kind: 'intraday' }] });
+  // C：折數 0.5 匯出、折數 1 匯入；沒有標記就不能鎖，損益要等於折數 1 的直接結果
+  const csv = Transfer.exportTrades(day(0.5));
+  assert.match(csv.split('\r\n')[0], /,手動$/);
+  const target = { ...day(1), trades: [] };
+  const parsed = Transfer.parseTrades(csv, target, today, STOCKS);
+  assert.deepEqual(parsed.errors, []);
+  assert.ok(parsed.trades.every(x => x.fee === undefined && x.tax === undefined));
+  assert.equal(Core.annualReport({ ...target, trades: parsed.trades }, today, 2026).intraday, Core.annualReport(day(1), today, 2026).intraday);
+  // D：手續費折數 1 匯出、改 0.6 匯入；8 筆都不能被鎖
+  const full = { ...base(), trades: Array.from({ length: 8 }, (_, i) => t('x' + i, '2026-02-0' + (i + 1), 'buy', 1000, 20 + i)) };
+  const discounted = { ...base(), settings: { ...Core.DEFAULT_SETTINGS, feeDiscount: 0.6 }, trades: [] };
+  const many = Transfer.parseTrades(Transfer.exportTrades(full).replace(/T001/g, '2330'), discounted, today, STOCKS);
+  assert.deepEqual(many.errors, []);
+  assert.equal(many.trades.length, 8);
+  assert.ok(many.trades.every(x => x.fee === undefined));
+  // 有標記的才鎖；匯出再匯入一圈保持相同
+  const manual = { ...day(0.5), trades: [{ ...day(0.5).trades[0], fee: 11 }, { ...day(0.5).trades[1], tax: 7 }] };
+  const back = Transfer.parseTrades(Transfer.exportTrades(manual), { ...day(0.5), trades: [] }, today, STOCKS);
+  assert.deepEqual(back.errors, []);
+  assert.equal(back.trades[0].fee, 11); assert.equal(back.trades[0].tax, undefined);
+  assert.equal(back.trades[1].tax, 7); assert.equal(back.trades[1].fee, undefined);
+  // 標記錯誤要擋下；舊格式 9 欄、7 欄照舊可匯入
+  const bad = csv.replace(/,$/m, ',').replace(/\r\n(.*),\r\n/, '\r\n$1,亂填\r\n');
+  assert.match(Transfer.parseTrades(bad, target, today, STOCKS).errors.join(''), /手動欄/);
+  const nine = '日期,代號,買/賣,股數,價格,手續費,稅,帳戶,類別\r\n2026-01-05,2330,買,1000,100,142,0,預設帳戶,現股\r\n';
+  assert.deepEqual(Transfer.parseTrades(nine, target, today, STOCKS).errors, []);
 });

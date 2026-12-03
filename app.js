@@ -131,8 +131,15 @@
   };
   function toast(msg) { var t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(function () { t.style.display = 'none'; }, 2200); }
 
+  // 真的 Google 雲端只在 Android release 版啟用；網頁測試站與 debug 版（QA 用）使用假雲端
+  const REAL_CLOUD = !!(window.XixiNative && window.XixiNative.realCloud && window.XixiNative.cloudCall && window.XixiNative.realCloud());
+  const APP_VERSION = '0.2.8';
+  (function appBanner() {
+    var b = document.getElementById('demoBanner');
+    if (b && window.XixiNative) b.hidden = true; // App 內不顯示「存於瀏覽器」的網頁版提示
+  })();
   const backup = CloudBackup.create({
-    drive: CloudBackup.fakeDrive(localStorage, () => navigator.onLine),
+    drive: REAL_CLOUD ? NativeDrive.create(window.XixiNative) : CloudBackup.fakeDrive(localStorage, () => navigator.onLine),
     storage: localStorage,
     snapshot: () => {
       if (readLedger() !== stored) throw new Error('stale local ledger');
@@ -153,7 +160,8 @@
     const stamp = time && ((Core.ymd(time) === Core.ymd(new Date()) ? '今天' : Core.ymd(time)) +
       ' ' + time.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }));
     const message = {
-      'signed-out': '本機記帳可直接使用',
+      'signed-out': { 'not-configured': 'Google 登入尚未啟用，目前只能在本機記帳', 'no-account': '這支手機沒有可用的 Google 帳號，請先到系統設定新增',
+        cancelled: '已取消登入' }[info.error] || '本機記帳可直接使用',
       waiting: '正在檢查備份',
       offline: '備份待補傳，網路恢復後會重試',
       failed: '備份操作失敗，請在設定中重試',
@@ -173,9 +181,10 @@
     const button = (id, text, hidden = false) => '<button class="btn sec" data-cloud-action id="' +
       id + '"' + (hidden ? ' hidden' : '') + '>' + text + '</button>';
     return '<section class="card cloud"><h3>備份與換機</h3>' +
-      '<p class="k">目前使用模擬 Google 帳號與假雲端硬碟。請只輸入合成資料。</p>' +
+      (REAL_CLOUD ? '<p class="k">不登入也能完整使用。登入後，記帳資料會自動備份到您自己的 Google 雲端硬碟（本 App 專屬資料夾），換手機登入同一帳號即可還原。</p>'
+        : '<p class="k">目前使用模擬 Google 帳號與假雲端硬碟。請只輸入合成資料。</p>') +
       '<p class="k" id="cloudStatus" role="status"></p>' +
-      (!info.account ? button('cloudLogin', '用 Google 登入（模擬）') : '<p class="k">' + esc(info.account.email) + '</p>' +
+      (!info.account ? button('cloudLogin', REAL_CLOUD ? '用 Google 登入' : '用 Google 登入（模擬）') : '<p class="k">' + esc(info.account.email) + '</p>' +
         (onHome ? '<button class="btn sec" data-cloud-action id="cloudSettings">管理備份</button>' :
           '<div class="grid">' + button('cloudRestore', '從雲端還原') + button('cloudLogout', '登出') +
           button('cloudSwitch', '切換帳號') + button('cloudRetry', '重試備份', true) +
@@ -205,6 +214,11 @@
   }
 
   function pickCloudAccount(exclude) {
+    if (REAL_CLOUD) {
+      chooseDialog('用 Google 登入', '登入後，記帳資料會備份到您自己的 Google 雲端硬碟（本 App 專屬資料夾）。我們看不到這些資料。',
+        { '繼續用 Google 登入': () => backup.signIn() });
+      return;
+    }
     const actions = Object.fromEntries(CloudBackup.accounts.filter(account => account.id !== exclude)
       .map(account => [account.email, () => backup.signIn(account.id)]));
     chooseDialog('用 Google 登入（模擬）', '登入後會自動備份這台裝置的合成紀錄。若此帳號已有備份，請先選擇要保留哪一份。', actions);
@@ -215,7 +229,7 @@
     const leave = async keep => {
       if (await backup.signOut(keep) && switchAccount) pickCloudAccount(account.id);
     };
-    chooseDialog(switchAccount ? '切換帳號' : '登出', '是否保留本機資料？尚未備份的變更在清除後無法復原。' +
+    chooseDialog(switchAccount ? '切換帳號' : '登出', '是否保留這支手機上的記帳資料？選「清除本機資料」會清除手機上的資料；雲端備份不會被刪除。尚未備份的變更在清除後無法復原。' +
       (switchAccount ? ' 若保留，本機資料在登入時可能備份到下一個帳號。' : ''), {
       '保留本機資料': () => leave(true),
       '清除本機資料': () => leave(false)
@@ -232,6 +246,8 @@
       '此帳號的雲端備份會取代本機交易、配息與設定。', { '確認還原': () => backup.restore() });
     if ($('cloudReplace')) $('cloudReplace').onclick = () => chooseDialog('覆寫雲端備份',
       '這台裝置的資料會取代此帳號上一份雲端備份。', { '確認覆寫': () => backup.replaceRemote() });
+    if ($('privacyOpen')) $('privacyOpen').onclick = openPrivacy;
+    if ($('contactUs')) $('contactUs').onclick = () => { window.location.href = contactHref(); };
     updateBackupStatus();
   }
 
@@ -369,12 +385,47 @@
       '<label>每股配股</label><input id="annStock" type="number" step="0.001" value="0"><label>除息日</label><input id="annEx" type="date" value="2026-12-16"><label>發放日</label><input id="annPay" type="date" value="2027-01-14"></div>' +
       '<button class="btn full" id="annAdd">加入公告</button></div>' +
       '<div class="card"><h3>測試：把「今天」設成</h3><div class="say"><input id="tDate" type="date" value="' + (state.testDate || '') + '"><button class="btn" id="tSet">設定</button><button class="btn sec" id="tClr">回到真實日期</button></div></div>' +
-      '<div class="card legal" id="legal"><h3>免責聲明與資料出處</h3>' +
-      '<p>本工具為個人交易記錄、股息整理與試算工具。顯示內容（含預估股息、稅費及含息報酬）僅依您輸入的資料與公開公告計算，供記帳與資訊參考，並非證券投資顧問服務，不提供投資建議，也不推薦買進、賣出或持有任何有價證券。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。本工具不保證資料與計算結果正確、完整或即時。</p>' +
-      '<p>資料來源：政府資料開放平臺「個股日成交資訊」（臺灣證券交易所，資料集 https://data.gov.tw/dataset/11549）及「上櫃股票行情」（證券櫃檯買賣中心，資料集 https://data.gov.tw/dataset/11370），提供機關：金融監督管理委員會證券期貨局。此開放資料依政府資料開放授權條款（Open Government Data License）第 1 版進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license。本工具顯示之股票代號與名稱取自上述資料；收盤價以內建快照（上市資料日 115/11/30、上櫃資料日 115/12/01）為底，Android App 開啟時會連線證交所 OpenAPI（openapi.twse.com.tw）與櫃買中心 OpenAPI（www.tpex.org.tw/openapi）讀取最新收盤價，連線時不會傳送你的任何交易或個人資料；更新失敗時沿用上次價格。收盤價並非即時行情，可能延遲或有誤，畫面會標示資料日。</p>' +
-      '<p>本工具為獨立第三方產品，與臺灣證券交易所、證券櫃檯買賣中心及資料提供機關無關，亦未獲其推薦、同意、許可或核准。</p>' +
-      '<p>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。</p>' +
-      '<p>交易、配息更正、費率及備份檔內容由本機瀏覽器處理。本次內測的雲端備份為本機模擬，資料不會上傳。資料存放在本機瀏覽器，清除瀏覽器資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。</p>' + '</div>';
+      supportCard() + legalCard();
+  }
+
+  // 免責聲明與資料出處：法務長 2026-12-04 定稿。第 4 段（合成示範資料）與第 5 段的雲端說明依版本不同：
+  // 真雲端版用定稿第 5 段；網頁測試站與 debug 版（假雲端）如實寫「模擬」。
+  function legalCard() {
+    var p = function (t) { return '<p>' + t + '</p>'; };
+    return '<div class="card legal" id="legal"><h3>免責聲明與資料出處</h3>' +
+      p('<b>1. 性質。</b>本工具為個人交易記錄、股息整理與試算工具。顯示內容（含預估股息、稅費及含息報酬）僅依您輸入的資料與公開公告計算，供記帳與資訊參考，並非證券投資顧問服務，不提供投資建議，不推薦、排名任何有價證券，也不提供目標價或買賣訊號。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。年度報表為依您輸入的資料所做的整理，不是稅務申報文件，實際申報請以券商年度對帳單、扣繳憑單及稅務機關資料為準。本工具不保證資料與計算結果正確、完整或即時。') +
+      p('<b>2. 資料來源與授權。</b>收盤價與股票代號、名稱取自：金融監督管理委員會證券期貨局 2026「個股日成交資訊」（臺灣證券交易所，https://data.gov.tw/dataset/11549）；金融監督管理委員會證券期貨局 2026「上櫃股票行情」（證券櫃檯買賣中心，https://data.gov.tw/dataset/11370）。此開放資料依政府資料開放授權條款（Open Government Data License）第 1 版進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license。收盤價以內建快照（上市資料日 115/11/30、上櫃資料日 115/12/01）為底，App 開啟時會連線上述機關的 OpenAPI 讀取最新收盤價；連線時不會傳送您的任何交易或個人資料；更新失敗時沿用上次價格。收盤價並非即時行情，可能延遲或有誤，畫面會標示資料日。') +
+      p('<b>3. 與資料機關無關。</b>本工具為獨立第三方產品，與臺灣證券交易所、證券櫃檯買賣中心及資料提供機關無關，亦未獲其推薦、同意、許可或核准。') +
+      (REAL_CLOUD ? '' : p('<b>4. 內測版。</b>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。')) +
+      p(REAL_CLOUD
+        ? '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容只存放在您的手機。若您選擇用 Google 登入，記帳資料會自動備份到您自己 Google 雲端硬碟中本 App 的專屬資料夾，由 Google 保管；我們沒有伺服器，看不到這些資料。清除 App 資料、解除安裝或更換手機會使手機上的資料遺失，請定期匯出完整備份並妥善保管檔案。語音輸入使用手機系統的語音辨識服務，錄音可能傳送至 Google 處理，本 App 不保存錄音。詳見隱私權政策。'
+        : '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容由本機處理。本次內測的雲端備份為本機模擬，資料不會上傳。資料存放在本機，清除資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。語音輸入使用手機系統的語音辨識服務，錄音可能傳送至 Google 處理，本 App 不保存錄音。') +
+      p('<b>6. 責任範圍。</b>在法律允許的範圍內，因資料延遲、錯誤、中斷、備份失敗或遺失，或依本工具資訊所作的決定而造成的損失，禾大投資股份有限公司（下稱「我們」）對免費使用者不負賠償責任。若日後提供付費功能，付費使用者的賠償責任以其就損害發生當月實際支付的費用為上限。<b>本條不排除或限制：</b>我們因故意或重大過失所生的責任；人身傷亡責任；依消費者保護法等強制規定不能排除或限制的責任；您依法享有的權利。') +
+      p('<b>7. 適用法律與管轄。</b>本聲明及您使用息息相記所生的任何爭議，以中華民國（臺灣）法律為準據法，但不適用其法律衝突規定。因此涉訟時，雙方同意以臺灣臺北地方法院為第一審專屬管轄法院。前述約定不排除或限制您依所在地強制性法律享有、且不能以契約排除的消費者權利。本 App 以臺灣為提供對象。') +
+      p('<b>8. 聯絡。</b>禾大投資股份有限公司（Hoda Investments Co.,Ltd.）　support@hodagroup.tw') + '</div>';
+  }
+
+  // 隱私權政策（privacy.html，同一份也公開在測試站）與聯絡我們（自動帶版本與機型，不含個資）
+  function supportCard() {
+    return '<div class="card"><h3>隱私權政策與聯絡我們</h3><div class="row2"><button class="btn sec" id="privacyOpen">隱私權政策</button>' +
+      '<button class="btn sec" id="contactUs">聯絡我們</button></div></div>';
+  }
+  function contactHref() {
+    var device = window.XixiNative && window.XixiNative.deviceInfo ? window.XixiNative.deviceInfo() : '網頁版';
+    var body = '請在這行下面寫下您的問題（請勿附上持股或個人資料）：\n\n\n---\n息息相記 v' + APP_VERSION + '\n機型：' + device;
+    return 'mailto:support@hodagroup.tw?subject=' + encodeURIComponent('息息相記 v' + APP_VERSION + ' 意見回饋') + '&body=' + encodeURIComponent(body);
+  }
+  function openPrivacy() {
+    $('sheetBox').innerHTML = '<div class="legal" id="privacyBody"><p class="k">載入中…</p></div><div class="row2"><button class="btn" id="privacyClose">關閉</button></div>';
+    $('privacyClose').onclick = closeSheet;
+    $('sheet').classList.add('show');
+    fetch('privacy.html', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }).then(function (t) {
+      var m = new DOMParser().parseFromString(t, 'text/html').getElementById('policy');
+      if (!m) throw new Error('format');
+      $('privacyBody').innerHTML = m.innerHTML;
+    }).catch(function () {
+      $('privacyBody').innerHTML = '<p>暫時無法載入隱私權政策。請連上網路後再試，或寄信到 <a href="mailto:support@hodagroup.tw">support@hodagroup.tw</a>。</p>';
+    });
   }
 
   function transferSettings() {
@@ -511,11 +562,17 @@
     return [...invalidSales(trades, codes)].some(([id, excess]) => excess > (existing.get(id) || 0));
   }
 
+  // 新增交易的預設帳戶：固定用上次記帳選的帳戶（找不到就用預設帳戶），不跟著持股頁的篩選走
+  var LAST_ACCT = 'sxj-last-acct';
+  function lastEntryAccount() {
+    var id = ''; try { id = localStorage.getItem(LAST_ACCT) || ''; } catch (e) { /* 取不到就用預設帳戶 */ }
+    return state.accounts.some(function (a) { return a.id === id; }) ? id : 'default';
+  }
   function openConfirm(p, original) {
     const id = original?.id || 't' + crypto.randomUUID();
     const d = { id, date: p.date, side: p.side || 'buy', code: p.code || '', shares: p.shares || '', price: p.price || '',
       kind: (original || p).kind === 'intraday' ? 'intraday' : 'spot',
-      accountId: original ? Core.accountOf(original, state) : (acctFilter && state.accounts.some(a => a.id === acctFilter) ? acctFilter : 'default') };
+      accountId: original ? Core.accountOf(original, state) : lastEntryAccount() };
     const missing = new Set(p.missing || []);
     let submitted = false;
     const box = $('sheetBox');
@@ -610,6 +667,7 @@
       submitted = true;
       try { save({ ...state, trades }); }
       catch { submitted = false; return toast('無法儲存，請重新整理後再試。'); }
+      if (!original) { try { localStorage.setItem(LAST_ACCT, d.accountId); } catch (e) { /* 只是偏好 */ } }
       closeSheet();
       render();
       toast(original ? '已儲存修改' : '已入帳：' + (d.side === 'buy' ? '買進 ' : '賣出 ') + nameOf(d.code) + ' ' + fmt(d.shares) + ' 股');

@@ -49,6 +49,7 @@
     let session = JSON.parse(storage.getItem(key) || 'null');
     let busy = false, rerun = false;
     let phase = session ? 'waiting' : 'signed-out';
+    let lastError = '';
 
     function saveSession(next) {
       if (next) storage.setItem(key, JSON.stringify(next));
@@ -57,7 +58,7 @@
     }
 
     function view() {
-      return { phase, busy, account: session?.account, at: session?.at };
+      return { phase, busy, account: session?.account, at: session?.at, error: lastError };
     }
 
     function status(next) {
@@ -75,9 +76,16 @@
       if (busy) return false;
       busy = true;
       changed(view());
+      lastError = '';
       try {
         return await action();
       } catch (error) {
+        // 使用者取消登入、尚未設定用戶端、授權失效：不是「備份失敗」，保留原本狀態並回報原因
+        if (['cancelled', 'not-configured', 'no-account', 'auth'].includes(error.code)) {
+          lastError = error.code;
+          status(session ? (error.code === 'auth' ? 'failed' : phase) : 'signed-out');
+          return false;
+        }
         status(error.code === 'offline' ? 'offline' : error.code === 'conflict' ? 'restore' : 'failed');
         return false;
       } finally {
@@ -133,6 +141,7 @@
         // 清除本機前先隔離雲端工作。若寫入本機失敗，保留登入狀態。
         if (!keep) replace(null);
         saveSession(null);
+        if (drive.signOut) { try { await drive.signOut(); } catch { /* 本機已登出，Google 端清除失敗不影響 */ } }
         status('signed-out');
         return true;
       }),

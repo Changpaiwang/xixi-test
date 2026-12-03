@@ -1,6 +1,6 @@
-const VERSION = 'sxj-v14';
-const FILES = ['./', 'index.html', 'app.js?v=12', 'android-shim.js?v=10', 'core.js?v=12', 'stocks.js?v=10',
-  'demo.js?v=10', 'transfer.js?v=12', 'cloud-backup.js?v=10', 'icon.svg?v=10', 'favicon.png?v=10', 'apple-touch-icon.png?v=10',
+const VERSION = 'sxj-v15';
+const FILES = ['./', 'index.html', 'app.js?v=14', 'android-shim.js?v=10', 'core.js?v=12', 'stocks.js?v=10',
+  'demo.js?v=11', 'transfer.js?v=13', 'cloud-backup.js?v=11', 'native-drive.js?v=1', 'privacy.html', 'icon.svg?v=10', 'favicon.png?v=10', 'apple-touch-icon.png?v=10',
   'icon-192.png?v=10', 'icon-512.png', 'icon-maskable-512.png', 'manifest.webmanifest'];
 
 self.addEventListener('install', event => {

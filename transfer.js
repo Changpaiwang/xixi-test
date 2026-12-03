@@ -3,7 +3,10 @@
   'use strict';
 
   const columns = ['日期', '代號', '買/賣', '股數', '價格', '手續費', '稅'];
-  const fullColumns = columns.concat(['帳戶', '類別']); // 舊版 7 欄 CSV 仍可匯入（歸預設帳戶、現股）
+  const midColumns = columns.concat(['帳戶', '類別']); // v0.2.7 以前的 9 欄 CSV
+  const fullColumns = midColumns.concat(['手動']); // 手動：空白＝費稅依目前設定計算；「手續費」「稅」「手續費、稅」＝該金額人工指定、不隨設定重算
+  // 舊版 7 欄、9 欄 CSV 仍可匯入（7 欄歸預設帳戶、現股）
+  const manualFlags = new Map([['', [false, false]], ['手續費', [true, false]], ['稅', [false, true]], ['手續費、稅', [true, true]], ['手續費+稅', [true, true]], ['稅、手續費', [true, true]]]);
   const accountIdPattern = /^[\w-]{1,12}$/;
   const codePattern = /^[0-9A-Z]{4,6}$/;
   const idPattern = /^[\w-]{1,40}$/;
@@ -73,7 +76,8 @@
       const { fee, tax } = Core.tradeCosts(trade, trade.shares, state.settings);
       const account = Core.accounts(state).find(a => a.id === Core.accountOf(trade, state));
       return [trade.date, trade.code, trade.side === 'buy' ? '買' : '賣', trade.shares, trade.price, fee, tax,
-        account.name.replace(/[",\r\n]/g, ' '), Core.kindOf(trade) === 'intraday' ? '當沖' : '現股'];
+        account.name.replace(/[",\r\n]/g, ' '), Core.kindOf(trade) === 'intraday' ? '當沖' : '現股',
+        [Number.isFinite(trade.fee) ? '手續費' : '', Number.isFinite(trade.tax) ? '稅' : ''].filter(Boolean).join('、')];
     });
     return '\uFEFF' + [fullColumns, ...rows].map(row => row.join(',')).join('\r\n') + '\r\n';
   }
@@ -120,11 +124,11 @@
   function parseTrades(text, state, today, stocks) {
     const rows = csvRows(text);
     const header = rows.shift();
-    const width = header?.cells.length === fullColumns.length ? fullColumns.length : columns.length;
+    const width = [fullColumns.length, midColumns.length].includes(header?.cells.length) ? header.cells.length : columns.length;
     if (!header || header.error || header.cells.length !== width ||
         header.cells.some((value, index) => value !== fullColumns[index])) {
       const garbled = text.includes('\uFFFD') ? '檔案疑似不是 UTF-8 編碼（例如 Big5），請在 Excel 另存為「CSV UTF-8（逗號分隔）」。' : '';
-      return { trades: [], errors: ['第 ' + (header?.line || 1) + ' 列：欄名依序應為「' + columns.join('、') + '」，可再加「帳戶、類別」。' + garbled] };
+      return { trades: [], errors: ['第 ' + (header?.line || 1) + ' 列：欄名依序應為「' + columns.join('、') + '」，可再加「帳戶、類別、手動」。' + garbled] };
     }
     if (!rows.length) return { trades: [], errors: ['檔案沒有交易明細。'] };
 
@@ -134,7 +138,7 @@
 
     for (const row of rows) {
       const issues = [];
-      const [rawDate, cellCode, action, shares, price, fee, tax, accountName = '預設帳戶', category = '現股'] = row.cells;
+      const [rawDate, cellCode, action, shares, price, fee, tax, accountName = '預設帳戶', category = '現股', manual] = row.cells;
       let date = rawDate, rawCode = cellCode;
       if (row.error) issues.push(row.error);
       else if (row.cells.length !== width) {
@@ -157,6 +161,7 @@
         if (!grouped(tax) && !decimal(tax)) issues.push('稅須為 0 以上的數字');
         if (!Core.accounts(state).some(a => a.name === accountName)) issues.push('找不到帳戶「' + accountName + '」，請先在設定新增同名帳戶');
         if (!['現股', '當沖'].includes(category)) issues.push('類別須填現股或當沖');
+        if (manual !== undefined && !manualFlags.has(manual)) issues.push('手動欄須為空白、手續費、稅或「手續費、稅」');
       }
       if (issues.length) {
         errors.set(row.line, issues.join('、'));
@@ -172,8 +177,10 @@
       const auto = Core.calcCosts(trade.side, trade.code, trade.shares, trade.price, state.settings, Core.kindOf(trade));
       const full = category === '當沖' ? Core.calcCosts(trade.side, trade.code, trade.shares, trade.price,
         { ...state.settings, dayTradeTaxFactor: 1 }, 'intraday') : auto;
-      if (Number(fee) !== auto.fee) trade.fee = Number(fee);
-      if (Number(tax) !== auto.tax && Number(tax) !== full.tax) trade.tax = Number(tax);
+      // 新格式（有「手動」欄）只鎖有標記的金額；舊格式沒有標記，才用上面的比對。
+      const [lockFee, lockTax] = manual === undefined ? [Number(fee) !== auto.fee, Number(tax) !== auto.tax && Number(tax) !== full.tax] : manualFlags.get(manual);
+      if (lockFee) trade.fee = Number(fee);
+      if (lockTax) trade.tax = Number(tax);
       trades.push(trade);
       importedLines.set(id, row.line);
     }

@@ -55,10 +55,12 @@ public class MainActivity extends Activity {
     private String pendingName, pendingMime, pendingContent;
     private boolean micAsked;
     private volatile boolean quoteBusy;
+    private GoogleCloud cloud;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        cloud = new GoogleCloud(this, BuildConfig.GOOGLE_SERVER_CLIENT_ID);
         ledger = new AtomicFile(new File(getNoBackupFilesDir(), "ledger.json"));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         web = new WebView(this);
@@ -81,7 +83,15 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                return !HOST.equals(r.getUrl().getHost()); // 只允許 App 內頁面，其他一律不跳轉
+                Uri u = r.getUrl();
+                if (HOST.equals(u.getHost())) return false;
+                // App 內不跳轉到外部網頁；只有使用者點的 mailto（聯絡我們）與 https 連結（政策、資料出處）交給系統處理
+                String scheme = u.getScheme();
+                if ("mailto".equals(scheme) || "https".equals(scheme)) {
+                    try { startActivity(new Intent("mailto".equals(scheme) ? Intent.ACTION_SENDTO : Intent.ACTION_VIEW, u)); }
+                    catch (ActivityNotFoundException e) { toast("找不到可開啟的應用程式"); }
+                }
+                return true;
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -127,6 +137,10 @@ public class MainActivity extends Activity {
     }
 
     private void toast(String m) { Toast.makeText(this, m, Toast.LENGTH_LONG).show(); }
+
+    private void cloudReply(int id, boolean ok, String json) {
+        runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__xixiCloud&&window.__xixiCloud.done(" + id + "," + ok + "," + JSONObject.quote(json) + ")", null); });
+    }
 
     private void js(String call) {
         runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__xixiSpeech&&window.__xixiSpeech." + call, null); });
@@ -252,7 +266,9 @@ public class MainActivity extends Activity {
     // ---- 存檔 / 選檔 ----
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
-        if (req == REQ_PICK) {
+        if (req == GoogleCloud.REQ_AUTH) {
+            cloud.onAuthResult(res, data);
+        } else if (req == REQ_PICK) {
             if (fileCallback != null) {
                 fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
                 fileCallback = null;
@@ -278,6 +294,28 @@ public class MainActivity extends Activity {
     }
 
     private final class Bridge {
+        /** 真的 Google 備份是否啟用：debug 版預設用網頁端的假雲端（給 QA），release 版一律真的。 */
+        @JavascriptInterface
+        public boolean realCloud() { return !BuildConfig.FAKE_CLOUD; }
+
+        /** 版本與機型，附在「聯絡我們」信件裡；不含任何個資。 */
+        @JavascriptInterface
+        public String deviceInfo() {
+            return android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + "・Android " + android.os.Build.VERSION.RELEASE;
+        }
+
+        @JavascriptInterface
+        public void cloudCall(int id, String op, String args) {
+            cloud.run(op, args, new GoogleCloud.Done() {
+                @Override public void ok(String json) { cloudReply(id, true, json); }
+                @Override public void fail(String code, String message) {
+                    JSONObject o = new JSONObject();
+                    try { o.put("code", code); o.put("message", message); } catch (org.json.JSONException ignored) { }
+                    cloudReply(id, false, o.toString());
+                }
+            });
+        }
+
         @JavascriptInterface
         public String readLedger() {
             try {
