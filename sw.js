@@ -1,5 +1,5 @@
-const VERSION = 'sxj-v10';
-const FILES = ['./', 'index.html', 'app.js?v=10', 'android-shim.js?v=10', 'core.js?v=10', 'stocks.js?v=10',
+const VERSION = 'sxj-v11';
+const FILES = ['./', 'index.html', 'app.js?v=11', 'android-shim.js?v=10', 'core.js?v=10', 'stocks.js?v=10',
   'demo.js?v=10', 'transfer.js?v=10', 'cloud-backup.js?v=10', 'icon.svg?v=10', 'favicon.png?v=10', 'apple-touch-icon.png?v=10',
   'icon-192.png?v=10', 'icon-512.png', 'icon-maskable-512.png', 'manifest.webmanifest'];
 

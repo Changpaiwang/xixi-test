@@ -2,6 +2,10 @@
 (function () {
   'use strict';
   var KEY = 'sxj-state-v1';
+  const nativeLedger = window.XixiNative?.readLedger && window.XixiNative?.writeLedger ? window.XixiNative : null;
+  function readLedger() {
+    return nativeLedger?.readLedger() ?? localStorage.getItem(KEY);
+  }
   var $ = function (id) { return document.getElementById(id); };
   var fmt = function (n) { return Math.round(n).toLocaleString('zh-TW'); };
   var pct = function (x) { return x == null ? '—' : (x * 100).toFixed(1) + '%'; };
@@ -14,7 +18,7 @@
     return { ...Transfer.blankState(), trades: DEMO.trades.slice(), announcements: DEMO.announcements.slice() };
   }
   var state, stored;
-  try { stored = localStorage.getItem(KEY); state = JSON.parse(stored) || fresh(); } catch (e) { state = fresh(); }
+  try { stored = readLedger(); state = JSON.parse(stored) || fresh(); } catch (e) { state = fresh(); }
   state.settings = Object.assign({}, Core.DEFAULT_SETTINGS, state.settings);
   (function sanitize() {
     var D = /^\d{4}-\d{2}-\d{2}$/, C = /^[0-9A-Z]{4,6}$/, ID = /^[\w-]{1,40}$/;
@@ -31,12 +35,17 @@
     if (state.testDate && !D.test(state.testDate)) state.testDate = '';
   })();
   function save(next = state, queue = true) {
-    if (localStorage.getItem(KEY) !== stored) {
+    if (readLedger() !== stored) {
       toast('其他分頁已更新資料，請重新整理後再操作。');
       throw new Error('stale local ledger');
     }
     const serialized = JSON.stringify(next);
-    localStorage.setItem(KEY, serialized);
+    if (nativeLedger) {
+      if (!nativeLedger.writeLedger(serialized)) throw new Error('native ledger write failed');
+      try { localStorage.removeItem(KEY); } catch { /* The native copy is authoritative. */ }
+    } else {
+      localStorage.setItem(KEY, serialized);
+    }
     stored = serialized;
     state = next;
     if (queue) void backup.flush();
@@ -49,7 +58,7 @@
     drive: CloudBackup.fakeDrive(localStorage, () => navigator.onLine),
     storage: localStorage,
     snapshot: () => {
-      if (localStorage.getItem(KEY) !== stored) throw new Error('stale local ledger');
+      if (readLedger() !== stored) throw new Error('stale local ledger');
       return {
         content: Transfer.exportBackup(state),
         received: Core.allDividends(state, today()).received.map(item => item.ann.id)
@@ -269,7 +278,7 @@
     $('transferConfirm').onclick = () => {
       dialog.close();
       try {
-        if (localStorage.getItem(KEY) !== stored) {
+        if (readLedger() !== stored) {
           transferMessage('其他分頁已更新資料。請重新整理後再操作。');
           return;
         }
@@ -368,11 +377,37 @@
   function openConfirm(p, original) {
     const id = original?.id || 't' + crypto.randomUUID();
     const d = { id, date: p.date, side: p.side || 'buy', code: p.code || '', shares: p.shares || '', price: p.price || '' };
+    const missing = new Set(p.missing || []);
     let submitted = false;
-    function draw() {
+    const box = $('sheetBox');
+    box.innerHTML = (p.raw ? '<div class="heard">聽到：「' + esc(p.raw) + '」</div>' : '') +
+      '<div class="f"><label>買或賣</label><div class="seg"><button data-side="buy" class="buy">買進</button><button data-side="sell" class="sell">賣出</button></div>' +
+      '<label>股票</label><input id="cCode" value="' + esc(d.code) + '" placeholder="代號">' +
+      '<label></label><div class="k" id="cName"></div>' +
+      '<label>股數</label><input id="cShares" type="number" inputmode="numeric" value="' + d.shares + '">' +
+      '<label>價格</label><input id="cPrice" type="number" inputmode="decimal" step="0.01" value="' + d.price + '">' +
+      '<label>日期</label><input id="cDate" type="date" value="' + d.date + '"></div>' +
+      '<div class="warn" id="cWarn" hidden></div><div class="sum" id="cSum" hidden></div>' +
+      '<div class="row2"><button class="btn sec" id="cCancel">取消</button><button class="btn" id="cOk">' + (original ? '儲存修改' : '確認入帳') + '</button></div>';
+    const sides = box.querySelectorAll('[data-side]');
+    const codeField = $('cCode');
+    const sharesField = $('cShares');
+    const priceField = $('cPrice');
+    const dateField = $('cDate');
+    const warning = $('cWarn');
+    const summary = $('cSum');
+    const confirm = $('cOk');
+
+    function updatePreview() {
+      d.code = codeField.value.trim().toUpperCase();
+      d.shares = sharesField.valueAsNumber;
+      d.price = priceField.valueAsNumber;
+      d.date = dateField.value;
+      const knownStock = Object.hasOwn(STOCKS, d.code);
+      const validShares = Number.isSafeInteger(d.shares) && d.shares > 0;
+      const validPrice = Number.isFinite(d.price) && d.price > 0;
       const future = d.date > today();
-      const valid = Object.hasOwn(STOCKS, d.code) && Number.isSafeInteger(d.shares) && d.shares > 0 &&
-        Number.isFinite(d.price) && d.price > 0 && d.shares * d.price <= Number.MAX_SAFE_INTEGER &&
+      const valid = knownStock && validShares && validPrice && d.shares * d.price <= Number.MAX_SAFE_INTEGER &&
         Transfer.validDate(d.date) && !future;
       const trade = { ...d };
       if (original && ['side', 'code', 'shares', 'price', 'date'].every(key => original[key] === d[key])) {
@@ -381,38 +416,48 @@
       const trades = original ? state.trades.map(item => item.id === id ? trade : item) : state.trades.concat(trade);
       const over = valid && breaksInventory(trades, [d.code, original?.code]);
       const ok = valid && !over;
-      var c = ok ? Core.tradeCosts(trade, trade.shares, state.settings) : null;
-      var warn = [];
-      if (p.missing && p.missing.length) warn.push('沒聽到：' + p.missing.join('、') + '，請補上');
+      const c = ok ? Core.tradeCosts(trade, trade.shares, state.settings) : null;
+      const resolved = { 股票: knownStock, 股數: validShares, 價格: validPrice };
+      const remaining = [...missing].filter(label => !resolved[label]);
+      const warn = [];
+      if (remaining.length) warn.push('沒聽到：' + remaining.join('、') + '，請補上');
       if (over) warn.push('這筆異動會讓賣出股數超過當時庫存，請檢查日期與股數');
       if (future) warn.push('日期在今天之後，請改日期');
-      $('sheetBox').innerHTML = (p.raw ? '<div class="heard">聽到：「' + esc(p.raw) + '」</div>' : '') +
-        '<div class="f"><label>買或賣</label><div class="seg"><button data-side="buy" class="buy ' + (d.side === 'buy' ? 'on' : '') + '">買進</button><button data-side="sell" class="sell ' + (d.side === 'sell' ? 'on' : '') + '">賣出</button></div>' +
-        '<label>股票</label><input id="cCode" value="' + esc(d.code) + '" placeholder="代號">' +
-        '<label></label><div class="k" id="cName">' + (STOCKS[d.code] ? esc(nameOf(d.code)) : '找不到這個代號') + '</div>' +
-        '<label>股數</label><input id="cShares" type="number" inputmode="numeric" value="' + d.shares + '">' +
-        '<label>價格</label><input id="cPrice" type="number" inputmode="decimal" step="0.01" value="' + d.price + '">' +
-        '<label>日期</label><input id="cDate" type="date" value="' + d.date + '"></div>' +
-        (warn.length ? '<div class="warn">⚠ ' + warn.join('；') + '</div>' : '') +
-        (c ? '<div class="sum">' + (d.side === 'buy' ? '買進' : '賣出') + ' ' + fmt(d.shares) + ' 股（' + (d.shares / 1000) + ' 張）× ' + d.price + ' = ' + fmt(c.amount) +
-          '<br>手續費 ' + fmt(c.fee) + (c.tax ? '・證交稅 ' + fmt(c.tax) : '') + '<br><b>' + (d.side === 'buy' ? '應付 ' + fmt(-c.net) : '實收 ' + fmt(c.net)) + ' 元</b></div>' : '') +
-        '<div class="row2"><button class="btn sec" id="cCancel">取消</button><button class="btn" id="cOk" ' + (ok ? '' : 'disabled style="opacity:.4"') + '>' + (original ? '儲存修改' : '確認入帳') + '</button></div>';
-      $('sheetBox').querySelectorAll('[data-side]').forEach(function (b) { b.onclick = function () { d.side = b.dataset.side; draw(); }; });
-      [['cCode', 'code'], ['cShares', 'shares'], ['cPrice', 'price'], ['cDate', 'date']].forEach(function (x) {
-        $(x[0]).onchange = function () { d[x[1]] = x[1] === 'code' ? this.value.trim().toUpperCase() : x[1] === 'date' ? this.value : Number(this.value); p.missing = []; draw(); };
-      });
-      $('cCancel').onclick = closeSheet;
-      $('cOk').onclick = function () {
-        if (!ok || submitted) return;
-        submitted = true;
-        try { save({ ...state, trades }); }
-        catch { submitted = false; return toast('無法儲存，請重新整理後再試。'); }
-        closeSheet();
-        render();
-        toast(original ? '已儲存修改' : '已入帳：' + (d.side === 'buy' ? '買進 ' : '賣出 ') + nameOf(d.code) + ' ' + fmt(d.shares) + ' 股');
+      $('cName').textContent = knownStock ? nameOf(d.code) : '找不到這個代號';
+      warning.hidden = !warn.length;
+      warning.textContent = warn.length ? '⚠ ' + warn.join('；') : '';
+      summary.hidden = !c;
+      summary.innerHTML = c ? (d.side === 'buy' ? '買進' : '賣出') + ' ' + fmt(d.shares) + ' 股（' + (d.shares / 1000) + ' 張）× ' + d.price + ' = ' + fmt(c.amount) +
+        '<br>手續費 ' + fmt(c.fee) + (c.tax ? '・證交稅 ' + fmt(c.tax) : '') + '<br><b>' + (d.side === 'buy' ? '應付 ' + fmt(-c.net) : '實收 ' + fmt(c.net)) + ' 元</b>' : '';
+      confirm.disabled = !ok;
+      confirm.style.opacity = ok ? '' : '.4';
+      return ok ? trades : null;
+    }
+
+    for (const button of sides) {
+      button.classList.toggle('on', button.dataset.side === d.side);
+      button.onclick = () => {
+        d.side = button.dataset.side;
+        missing.delete('買或賣');
+        for (const option of sides) option.classList.toggle('on', option === button);
+        updatePreview();
       };
     }
-    draw(); $('sheet').classList.add('show');
+    for (const field of [codeField, sharesField, priceField, dateField]) field.oninput = updatePreview;
+    $('cCancel').onclick = closeSheet;
+    confirm.onclick = () => {
+      if (submitted) return;
+      const trades = updatePreview();
+      if (!trades) return;
+      submitted = true;
+      try { save({ ...state, trades }); }
+      catch { submitted = false; return toast('無法儲存，請重新整理後再試。'); }
+      closeSheet();
+      render();
+      toast(original ? '已儲存修改' : '已入帳：' + (d.side === 'buy' ? '買進 ' : '賣出 ') + nameOf(d.code) + ' ' + fmt(d.shares) + ' 股');
+    };
+    updatePreview();
+    $('sheet').classList.add('show');
   }
   function closeSheet() { $('sheet').classList.remove('show'); }
   $('sheet').onclick = function (e) { if (e.target.id === 'sheet') closeSheet(); };

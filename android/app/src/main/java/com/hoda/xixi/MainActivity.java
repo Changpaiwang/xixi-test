@@ -10,6 +10,8 @@ import android.os.Bundle;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.util.AtomicFile;
+import android.util.Log;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -25,6 +27,10 @@ import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -35,6 +41,7 @@ public class MainActivity extends Activity {
     private static final int REQ_MIC = 11, REQ_SAVE = 12, REQ_PICK = 13;
 
     private WebView web;
+    private AtomicFile ledger;
     private ValueCallback<Uri[]> fileCallback;
     private SpeechRecognizer recognizer;
     private boolean speechActive, speechDelivered;
@@ -44,6 +51,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ledger = new AtomicFile(new File(getNoBackupFilesDir(), "ledger.json"));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         web = new WebView(this);
         setContentView(web);
@@ -183,6 +191,34 @@ public class MainActivity extends Activity {
     }
 
     private final class Bridge {
+        @JavascriptInterface
+        public String readLedger() {
+            try {
+                return new String(ledger.readFully(), StandardCharsets.UTF_8);
+            } catch (FileNotFoundException e) {
+                if (!ledger.getBaseFile().exists()) return null;
+                throw new IllegalStateException("Unable to open the ledger", e);
+            } catch (IOException e) {
+                throw new IllegalStateException("Unable to read the ledger", e);
+            }
+        }
+
+        @JavascriptInterface
+        public boolean writeLedger(String content) {
+            FileOutputStream output = null;
+            try {
+                output = ledger.startWrite();
+                output.write(content.getBytes(StandardCharsets.UTF_8));
+                output.getFD().sync();
+                ledger.finishWrite(output);
+                return true;
+            } catch (IOException e) {
+                ledger.failWrite(output);
+                Log.e("XixiLedger", "Unable to save the ledger", e);
+                return false;
+            }
+        }
+
         @JavascriptInterface
         public void startListening(String lang) {
             runOnUiThread(() -> {
