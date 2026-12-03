@@ -30,15 +30,124 @@
     Object.keys(state.settings).forEach(function (k) { if (!num(state.settings[k])) state.settings[k] = Core.DEFAULT_SETTINGS[k]; });
     if (state.testDate && !D.test(state.testDate)) state.testDate = '';
   })();
-  function save(next = state) {
+  function save(next = state, queue = true) {
+    if (localStorage.getItem(KEY) !== stored) {
+      toast('其他分頁已更新資料，請重新整理後再操作。');
+      throw new Error('stale local ledger');
+    }
     const serialized = JSON.stringify(next);
     localStorage.setItem(KEY, serialized);
     stored = serialized;
     state = next;
+    if (queue) void backup.flush();
   }
   function today() { return state.testDate || Core.ymd(new Date()); }
   function prices() { var p = {}; Object.keys(STOCKS).forEach(function (k) { p[k] = STOCKS[k][1]; }); return p; }
   function toast(msg) { var t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(function () { t.style.display = 'none'; }, 2200); }
+
+  const backup = CloudBackup.create({
+    drive: CloudBackup.fakeDrive(localStorage, () => navigator.onLine),
+    storage: localStorage,
+    snapshot: () => {
+      if (localStorage.getItem(KEY) !== stored) throw new Error('stale local ledger');
+      return {
+        content: Transfer.exportBackup(state),
+        received: Core.allDividends(state, today()).received.map(item => item.ann.id)
+      };
+    },
+    validate: Transfer.restoreBackup,
+    replace: next => save(next || Transfer.blankState(), false),
+    changed: updateBackupStatus
+  });
+
+  function updateBackupStatus(info = backup.view()) {
+    const status = $('cloudStatus');
+    if (!status) return;
+    const time = info.at && new Date(info.at);
+    const stamp = time && ((Core.ymd(time) === Core.ymd(new Date()) ? '今天' : Core.ymd(time)) +
+      ' ' + time.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }));
+    const message = {
+      'signed-out': '本機記帳可直接使用',
+      waiting: '正在檢查備份',
+      offline: '備份待補傳，網路恢復後會重試',
+      failed: '備份操作失敗，請在設定中重試',
+      restore: '雲端已有備份，請在設定選擇還原或以本機覆寫',
+      'no-backup': '找不到可還原的備份',
+      saved: '自動備份已開啟'
+    }[info.phase];
+    status.textContent = (stamp ? '上次備份：' + stamp + '・' : '') + message;
+    status.classList.toggle('backup-error', ['offline', 'failed'].includes(info.phase));
+    document.querySelectorAll('[data-cloud-action]').forEach(button => { button.disabled = info.busy; });
+    if ($('cloudReplace')) $('cloudReplace').hidden = info.phase !== 'restore';
+    if ($('cloudRetry')) $('cloudRetry').hidden = !['offline', 'failed'].includes(info.phase);
+  }
+
+  function backupCard(onHome) {
+    const info = backup.view();
+    const button = (id, text, hidden = false) => '<button class="btn sec" data-cloud-action id="' +
+      id + '"' + (hidden ? ' hidden' : '') + '>' + text + '</button>';
+    return '<section class="card cloud"><h3>備份與換機</h3>' +
+      '<p class="k">目前使用模擬 Google 帳號與假雲端硬碟。請只輸入合成資料。</p>' +
+      '<p class="k" id="cloudStatus" role="status"></p>' +
+      (!info.account ? button('cloudLogin', '用 Google 登入（模擬）') : '<p class="k">' + esc(info.account.email) + '</p>' +
+        (onHome ? '<button class="btn sec" data-cloud-action id="cloudSettings">管理備份</button>' :
+          '<div class="grid">' + button('cloudRestore', '從雲端還原') + button('cloudLogout', '登出') +
+          button('cloudSwitch', '切換帳號') + button('cloudRetry', '重試備份', true) +
+          button('cloudReplace', '以本機覆寫雲端', true) + '</div>')) + '</section>';
+  }
+
+  function chooseDialog(title, message, actions) {
+    const dialog = $('cloudDialog');
+    $('cloudTitle').textContent = title;
+    $('cloudDescription').textContent = message;
+    const choices = $('cloudChoices');
+    choices.replaceChildren();
+    Object.entries(actions).forEach(([label, action]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn sec';
+      button.textContent = label;
+      button.onclick = async () => {
+        dialog.close();
+        try { await action(); }
+        catch { toast('無法完成，請重新整理後再試。'); }
+        render();
+      };
+      choices.append(button);
+    });
+    dialog.showModal();
+  }
+
+  function pickCloudAccount(exclude) {
+    const actions = Object.fromEntries(CloudBackup.accounts.filter(account => account.id !== exclude)
+      .map(account => [account.email, () => backup.signIn(account.id)]));
+    chooseDialog('用 Google 登入（模擬）', '登入後會自動備份這台裝置的合成紀錄。若此帳號已有備份，請先選擇要保留哪一份。', actions);
+  }
+
+  function leaveCloud(switchAccount) {
+    const account = backup.view().account;
+    const leave = async keep => {
+      if (await backup.signOut(keep) && switchAccount) pickCloudAccount(account.id);
+    };
+    chooseDialog(switchAccount ? '切換帳號' : '登出', '是否保留本機資料？尚未備份的變更在清除後無法復原。' +
+      (switchAccount ? ' 若保留，本機資料在登入時可能備份到下一個帳號。' : ''), {
+      '保留本機資料': () => leave(true),
+      '清除本機資料': () => leave(false)
+    });
+  }
+
+  function bindBackup() {
+    if ($('cloudLogin')) $('cloudLogin').onclick = () => pickCloudAccount();
+    if ($('cloudSettings')) $('cloudSettings').onclick = () => { tab = 'set'; render(); };
+    if ($('cloudLogout')) $('cloudLogout').onclick = () => leaveCloud(false);
+    if ($('cloudSwitch')) $('cloudSwitch').onclick = () => leaveCloud(true);
+    if ($('cloudRetry')) $('cloudRetry').onclick = () => void backup.flush();
+    if ($('cloudRestore')) $('cloudRestore').onclick = () => chooseDialog('從雲端還原',
+      '此帳號的雲端備份會取代本機交易、配息與設定。', { '確認還原': () => backup.restore() });
+    if ($('cloudReplace')) $('cloudReplace').onclick = () => chooseDialog('覆寫雲端備份',
+      '這台裝置的資料會取代此帳號上一份雲端備份。', { '確認覆寫': () => backup.replaceRemote() });
+    updateBackupStatus();
+  }
 
   var tab = 'home';
   function render() {
@@ -48,6 +157,7 @@
     document.querySelectorAll('nav button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
     $('mic').style.display = tab === 'hold' ? '' : 'none'; // 首頁用卡片內的大按鈕
     bind();
+    bindBackup();
   }
 
   function divLine(d, showStatus) {
@@ -63,37 +173,53 @@
     var s = pf.sum;
     var exp = pf.dividends.expected, rec = pf.dividends.received.slice().reverse().slice(0, 5);
     var expSum = exp.reduce(function (n, d) { return n + d.net; }, 0);
+    const year = today().slice(0, 4);
+    const paid = pf.dividends.received.filter(item => item.ann.payDate.startsWith(year));
+    const paidShares = paid.reduce((sum, item) => sum + item.addShares, 0);
+    const yearTrades = state.trades.filter(trade => trade.date.startsWith(year) && trade.date <= today());
+    const buys = yearTrades.filter(trade => trade.side === 'buy').length;
     return '<div class="card"><h3>說一句話記帳</h3><button class="btn full talk" id="sayMic">🎙 按一下說話</button>' +
-      '<div class="k" style="margin:8px 0 6px">例：「今天買 00919 兩張 22.5 元」。也可以打字：</div>' +
-      '<div class="say"><input id="sayText" placeholder="今天買 00919 兩張 22.5 元" enterkeyhint="done"><button class="btn sec" id="sayGo">記一筆</button></div></div>' +
+      '<div class="k" style="margin:8px 0 6px">例：「今天買〔代號〕兩張 22.5 元」。也可以打字：</div>' +
+      '<div class="say"><input id="sayText" placeholder="今天買〔代號〕兩張 22.5 元" enterkeyhint="done"><button class="btn sec" id="sayGo">記一筆</button></div></div>' +
       '<div class="card"><div class="grid"><div><div class="k">今年已領股息</div><div class="v up">' + fmt(s.yearDiv) + '</div></div>' +
       '<div><div class="k">預計還會進來</div><div class="v">' + fmt(expSum) + '</div></div></div>' +
       '<div class="k" style="margin-top:8px">含息總報酬 <b class="' + cls(s.totalReturn) + '">' + sign(s.totalReturn) + '（' + pct(s.totalReturnPct) + '）</b>・成本已回收 ' + pct(s.recoveredPct) + '</div></div>' +
-      '<div class="card" id="expected"><h3>預計股息</h3>' + (exp.length ? exp.map(function (d) { return divLine(d, true); }).join('') : '<div class="empty">目前沒有已公告、待發放的股息。</div>') + '</div>' +
-      '<div class="card" id="received"><h3>最近入帳</h3>' + (rec.length ? rec.map(function (d) { return divLine(d, false); }).join('') : '<div class="empty">還沒有入帳的股息。</div>') + '</div>';
+      backupCard(true) + '<div class="card" id="expected"><h3>預計股息</h3>' + (exp.length ? exp.map(function (d) { return divLine(d, true); }).join('') : '<div class="empty">目前沒有已公告、待發放的股息。</div>') + '</div>' +
+      '<div class="card" id="received"><h3>最近入帳</h3>' + (rec.length ? rec.map(function (d) { return divLine(d, false); }).join('') : '<div class="empty">還沒有入帳的股息。</div>') + '</div>' +
+      '<div class="card"><h3>' + year + ' 年記帳摘要</h3><div class="grid">' +
+      '<div><div class="k">已領現金股息</div><b>' + fmt(s.yearDiv) + ' 元</b></div>' +
+      '<div><div class="k">已入帳股票股利</div><b>' + fmt(paidShares) + ' 股</b></div>' +
+      '<div><div class="k">買進筆數</div><b>' + fmt(buys) + '</b></div>' +
+      '<div><div class="k">賣出筆數</div><b>' + fmt(yearTrades.length - buys) + '</b></div></div></div>';
   }
 
   function holdings(pf) {
-    var list = pf.holdings.filter(function (h) { return h.shares > 0; }).sort(function (a, b) { return b.mv - a.mv; });
+    var list = pf.holdings.filter(h => h.shares > 0).sort((a, b) => a.code.localeCompare(b.code));
     var s = pf.sum;
+    const closed = pf.holdings.filter(h => h.shares === 0 && h.trades.length);
     return '<div class="card"><div class="k">總市值</div><div class="v">' + fmt(s.mv) + '</div><div class="k" style="margin-top:6px">含息總報酬 <b class="' + cls(s.totalReturn) + '">' + sign(s.totalReturn) + '（' + pct(s.totalReturnPct) + '）</b>・已領股息 ' + fmt(s.divNet) + '</div></div>' +
+      '<div class="card"><div class="grid"><div><div class="k">未實現損益</div><b>' + sign(s.mv - s.cost) +
+      '</b></div><div><div class="k">已實現損益</div><b>' + sign(s.realized) + '</b></div></div></div>' +
       '<div class="card"><h3>持股 ' + list.length + ' 檔</h3>' + list.map(function (h) {
       var rp = h.recoveredPct || 0;
       return '<div class="item" data-code="' + h.code + '"><div class="l" style="flex:1"><b>' + esc(nameOf(h.code)) + ' ' + h.code + '</b>' +
         '<span>' + fmt(h.shares) + ' 股・均價 ' + h.avgCost.toFixed(2) + '・收盤價 ' + h.price + '</span>' +
         '<span style="display:block">已領股息 ' + fmt(h.divNet) + '・成本已回收 ' + pct(h.recoveredPct) + '</span><div class="bar"><i style="width:' + Math.min(100, rp * 100) + '%"></i></div></div>' +
         '<div class="r" style="margin-left:12px"><div>' + fmt(h.mv) + '</div><div class="' + cls(h.totalReturn) + '" style="font-size:13px">含息 ' + sign(h.totalReturn) + '<br>' + pct(h.totalReturnPct) + '</div></div></div>';
-    }).join('') + '</div><div class="k" style="padding:0 4px 12px">收盤價：證交所 115/11/30、櫃買中心 115/12/01 資料日（非即時行情）。含息報酬＝未實現＋已實現＋已領股息（扣健保與匯費）。</div>';
+    }).join('') + (list.length ? '' : '<p class="empty">目前沒有持股。</p>') + '</div>' +
+      (closed.length ? '<div class="card"><h3>已結清交易</h3>' + closed.map(h =>
+        '<button class="btn sec full" data-code="' + esc(h.code) + '">' + esc(nameOf(h.code)) + ' ' + esc(h.code) + '</button>'
+      ).join('') + '</div>' : '') + '<div class="k" style="padding:0 4px 12px">收盤價：證交所 115/11/30、櫃買中心 115/12/01 資料日（非即時行情）。含息報酬＝未實現＋已實現＋已領股息（扣健保與匯費）。</div>';
   }
 
   function settings() {
     var s = state.settings;
     var f = function (k, label, step) { return '<label>' + label + '</label><input type="number" step="' + step + '" data-set="' + k + '" value="' + s[k] + '">'; };
-    return transferSettings() + '<div class="card set"><h3>費率（可依券商與法規調整）</h3><div class="f">' +
+    return backupCard(false) + transferSettings() + '<div class="card set"><h3>費率（可依券商與法規調整）</h3><div class="f">' +
       f('feeDiscount', '手續費折數（6 折填 0.6）', '0.01') + f('minFee', '整股最低手續費（元）', '1') + f('minFeeOdd', '零股最低手續費（元）', '1') + f('feeRate', '手續費率', '0.000001') +
       f('taxStock', '股票證交稅', '0.0001') + f('taxEtf', 'ETF 證交稅', '0.0001') + f('taxBondEtf', '債券 ETF 證交稅', '0.0001') +
       f('nhiRate', '二代健保費率', '0.0001') + f('nhiThreshold', '健保扣費門檻（元）', '1') + f('wireFee', '股息匯費（元，同銀行可填 0）', '1') + '</div></div>' +
-      '<div class="card"><h3>測試：模擬配息公告</h3><div class="f"><label>代號</label><input id="annCode" value="00919"><label>每股現金</label><input id="annCash" type="number" step="0.001" value="1.25">' +
+      '<div class="card"><h3>測試：模擬配息公告</h3><div class="f"><label>代號</label><input id="annCode" placeholder="輸入代號"><label>每股現金</label><input id="annCash" type="number" step="0.001" value="1.25">' +
       '<label>每股配股</label><input id="annStock" type="number" step="0.001" value="0"><label>除息日</label><input id="annEx" type="date" value="2026-12-16"><label>發放日</label><input id="annPay" type="date" value="2027-01-14"></div>' +
       '<button class="btn full" id="annAdd">加入公告</button></div>' +
       '<div class="card"><h3>測試：把「今天」設成</h3><div class="say"><input id="tDate" type="date" value="' + (state.testDate || '') + '"><button class="btn" id="tSet">設定</button><button class="btn sec" id="tClr">回到真實日期</button></div></div>' +
@@ -102,7 +228,7 @@
       '<p>資料來源：政府資料開放平臺「個股日成交資訊」（臺灣證券交易所，資料集 https://data.gov.tw/dataset/11549）及「上櫃股票行情」（證券櫃檯買賣中心，資料集 https://data.gov.tw/dataset/11370），提供機關：金融監督管理委員會證券期貨局。此開放資料依政府資料開放授權條款（Open Government Data License）第 1 版進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license。本工具顯示之股票代號、名稱及收盤價，取自上述資料的歷史收盤價快照（上市資料日 115/11/30、上櫃資料日 115/12/01），並非即時行情，可能延遲或有誤。</p>' +
       '<p>本工具為獨立第三方產品，與臺灣證券交易所、證券櫃檯買賣中心及資料提供機關無關，亦未獲其推薦、同意、許可或核准。</p>' +
       '<p>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。</p>' +
-      '<p>交易、配息更正、費率及備份檔內容由本機瀏覽器處理。本站的備份與匯入功能不會將這些資料上傳至伺服器。資料存放在本機瀏覽器，清除瀏覽器資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。</p>' + '</div>';
+      '<p>交易、配息更正、費率及備份檔內容由本機瀏覽器處理。本次內測的雲端備份為本機模擬，資料不會上傳。資料存放在本機瀏覽器，清除瀏覽器資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。</p>' + '</div>';
   }
 
   function transferSettings() {
@@ -222,16 +348,43 @@
   }
 
   // ---------- 確認畫面 ----------
-  function openConfirm(p) {
-    var d = { date: p.date, side: p.side || 'buy', code: p.code || '', shares: p.shares || '', price: p.price || '' };
+  function invalidSales(trades, codes) {
+    const ledger = { ...state, trades: trades.filter(trade => codes.includes(trade.code)),
+      announcements: state.announcements.filter(ann => codes.includes(ann.code)) };
+    const invalid = new Map();
+    for (const position of Core.portfolio(ledger, today(), {}).holdings) {
+      for (const trade of position.trades) {
+        if (trade.clipped !== undefined) invalid.set(trade.id, trade.clipped - trade.shares);
+      }
+    }
+    return invalid;
+  }
+
+  function breaksInventory(trades, codes) {
+    const existing = invalidSales(state.trades, codes);
+    return [...invalidSales(trades, codes)].some(([id, excess]) => excess > (existing.get(id) || 0));
+  }
+
+  function openConfirm(p, original) {
+    const id = original?.id || 't' + crypto.randomUUID();
+    const d = { id, date: p.date, side: p.side || 'buy', code: p.code || '', shares: p.shares || '', price: p.price || '' };
+    let submitted = false;
     function draw() {
-      var held = d.code ? Core.holdingOn(state, d.code, d.date) : 0;
-      var over = d.side === 'sell' && Number(d.shares) > held, future = d.date > today();
-      var ok = d.side && Object.hasOwn(STOCKS, d.code) && Number.isSafeInteger(d.shares) && d.shares > 0 && Number.isFinite(d.price) && d.price > 0 && d.shares * d.price <= Number.MAX_SAFE_INTEGER && Transfer.validDate(d.date) && !over && !future;
-      var c = ok ? Core.calcCosts(d.side, d.code, Number(d.shares), Number(d.price), state.settings) : null;
+      const future = d.date > today();
+      const valid = Object.hasOwn(STOCKS, d.code) && Number.isSafeInteger(d.shares) && d.shares > 0 &&
+        Number.isFinite(d.price) && d.price > 0 && d.shares * d.price <= Number.MAX_SAFE_INTEGER &&
+        Transfer.validDate(d.date) && !future;
+      const trade = { ...d };
+      if (original && ['side', 'code', 'shares', 'price', 'date'].every(key => original[key] === d[key])) {
+        for (const key of ['fee', 'tax']) if (original[key] !== undefined) trade[key] = original[key];
+      }
+      const trades = original ? state.trades.map(item => item.id === id ? trade : item) : state.trades.concat(trade);
+      const over = valid && breaksInventory(trades, [d.code, original?.code]);
+      const ok = valid && !over;
+      var c = ok ? Core.tradeCosts(trade, trade.shares, state.settings) : null;
       var warn = [];
       if (p.missing && p.missing.length) warn.push('沒聽到：' + p.missing.join('、') + '，請補上');
-      if (over) warn.push('賣出股數超過持股：' + d.date + ' 只有 ' + fmt(held) + ' 股，請改股數');
+      if (over) warn.push('這筆異動會讓賣出股數超過當時庫存，請檢查日期與股數');
       if (future) warn.push('日期在今天之後，請改日期');
       $('sheetBox').innerHTML = (p.raw ? '<div class="heard">聽到：「' + esc(p.raw) + '」</div>' : '') +
         '<div class="f"><label>買或賣</label><div class="seg"><button data-side="buy" class="buy ' + (d.side === 'buy' ? 'on' : '') + '">買進</button><button data-side="sell" class="sell ' + (d.side === 'sell' ? 'on' : '') + '">賣出</button></div>' +
@@ -243,15 +396,20 @@
         (warn.length ? '<div class="warn">⚠ ' + warn.join('；') + '</div>' : '') +
         (c ? '<div class="sum">' + (d.side === 'buy' ? '買進' : '賣出') + ' ' + fmt(d.shares) + ' 股（' + (d.shares / 1000) + ' 張）× ' + d.price + ' = ' + fmt(c.amount) +
           '<br>手續費 ' + fmt(c.fee) + (c.tax ? '・證交稅 ' + fmt(c.tax) : '') + '<br><b>' + (d.side === 'buy' ? '應付 ' + fmt(-c.net) : '實收 ' + fmt(c.net)) + ' 元</b></div>' : '') +
-        '<div class="row2"><button class="btn sec" id="cCancel">取消</button><button class="btn" id="cOk" ' + (ok ? '' : 'disabled style="opacity:.4"') + '>確認入帳</button></div>';
+        '<div class="row2"><button class="btn sec" id="cCancel">取消</button><button class="btn" id="cOk" ' + (ok ? '' : 'disabled style="opacity:.4"') + '>' + (original ? '儲存修改' : '確認入帳') + '</button></div>';
       $('sheetBox').querySelectorAll('[data-side]').forEach(function (b) { b.onclick = function () { d.side = b.dataset.side; draw(); }; });
       [['cCode', 'code'], ['cShares', 'shares'], ['cPrice', 'price'], ['cDate', 'date']].forEach(function (x) {
         $(x[0]).onchange = function () { d[x[1]] = x[1] === 'code' ? this.value.trim().toUpperCase() : x[1] === 'date' ? this.value : Number(this.value); p.missing = []; draw(); };
       });
       $('cCancel').onclick = closeSheet;
       $('cOk').onclick = function () {
-        state.trades.push({ id: 't' + Date.now(), date: d.date, code: d.code, side: d.side, shares: Number(d.shares), price: Number(d.price) });
-        save(); closeSheet(); render(); toast('已入帳：' + (d.side === 'buy' ? '買進 ' : '賣出 ') + nameOf(d.code) + ' ' + fmt(d.shares) + ' 股');
+        if (!ok || submitted) return;
+        submitted = true;
+        try { save({ ...state, trades }); }
+        catch { submitted = false; return toast('無法儲存，請重新整理後再試。'); }
+        closeSheet();
+        render();
+        toast(original ? '已儲存修改' : '已入帳：' + (d.side === 'buy' ? '買進 ' : '賣出 ') + nameOf(d.code) + ' ' + fmt(d.shares) + ' 股');
       };
     }
     draw(); $('sheet').classList.add('show');
@@ -268,11 +426,27 @@
     $('sheetBox').innerHTML = '<h3>' + esc(nameOf(code)) + ' ' + code + '</h3><div class="sum">投入 ' + fmt(h.invested) + '・持有成本 ' + fmt(h.cost) + '・市值 ' + fmt(h.mv) +
       '<br>未實現 ' + sign(h.unrealized) + '・已實現 ' + sign(h.realized) + '・已領股息 ' + fmt(h.divNet) + '（健保已扣 ' + fmt(h.nhi) + '）<br><b>含息總報酬 ' + sign(h.totalReturn) + '（' + pct(h.totalReturnPct) + '）</b></div>' +
       '<h3>買賣</h3>' + h.trades.slice().reverse().map(function (t) {
-        return '<div class="item"><div class="l"><b>' + t.date + ' ' + (t.side === 'buy' ? '買進' : '賣出') + ' ' + fmt(t.shares) + ' 股 @' + t.price + '</b><span>手續費 ' + t.fee + (t.tax ? '・稅 ' + t.tax : '') + '</span></div><button class="btn sec" data-del="' + t.id + '" style="padding:6px 10px;font-size:13px">刪除</button></div>';
+        return '<div class="item"><div class="l"><b>' + t.date + ' ' + (t.side === 'buy' ? '買進' : '賣出') + ' ' + fmt(t.shares) + ' 股 @' + t.price + '</b><span>手續費 ' + t.fee + (t.tax ? '・稅 ' + t.tax : '') + '</span></div><div class="row2 trade-actions"><button class="btn sec" data-edit="' + esc(t.id) + '">編輯</button><button class="btn sec" data-del="' + esc(t.id) + '">刪除</button></div></div>';
       }).join('') + '<h3 style="margin-top:12px">股息（點金額可改實收）</h3>' + (h.dividends.length ? h.dividends.slice().reverse().map(function (d) { return divLine(d, false); }).join('') : '<div class="empty">尚無</div>') +
       '<button class="btn sec full" id="dClose" style="margin-top:12px">關閉</button>';
-    $('sheetBox').querySelectorAll('[data-del]').forEach(function (b) {
-      b.onclick = function () { if (!confirm('刪除這筆買賣？')) return; state.trades = state.trades.filter(function (t) { return t.id !== b.dataset.del; }); save(); render(); openDetail(code); };
+    $('sheetBox').querySelectorAll('[data-edit]').forEach(button => {
+      button.onclick = () => {
+        const original = state.trades.find(trade => trade.id === button.dataset.edit);
+        openConfirm(original, original);
+      };
+    });
+    $('sheetBox').querySelectorAll('[data-del]').forEach(button => {
+      button.onclick = () => {
+        const trades = state.trades.filter(trade => trade.id !== button.dataset.del);
+        if (breaksInventory(trades, [code])) return toast('刪除會讓其他交易賣超，請先更正後續賣出紀錄。');
+        chooseDialog('刪除這筆買賣？', '刪除後會重新計算庫存、股息與損益。', {
+          '確認刪除': () => {
+            save({ ...state, trades });
+            closeSheet();
+            toast('已刪除交易');
+          }
+        });
+      };
     });
     $('sheetBox').querySelectorAll('[data-ann]').forEach(function (el) { el.onclick = function () { openDiv(el.dataset.ann, code); }; });
     $('dClose').onclick = closeSheet;
@@ -338,7 +512,7 @@
     if (!SR) { tab = 'home'; render(); $('sayText').focus(); toast('這個瀏覽器不支援直接聽，請按鍵盤上的麥克風說話'); return; }
     if (rec) { rec.stop(); return; }
     rec = new SR(); rec.lang = 'zh-TW'; rec.interimResults = false; rec.maxAlternatives = 1;
-    $('mic').classList.add('on'); if ($('sayMic')) $('sayMic').textContent = '● 聽你說中…再按一下停止'; toast('請說：今天買 00919 兩張 22.5 元');
+    $('mic').classList.add('on'); if ($('sayMic')) $('sayMic').textContent = '● 聽你說中…再按一下停止'; toast('請說：今天買〔代號〕兩張 22.5 元');
     rec.onresult = function (e) { heard(e.results[0][0].transcript); };
     rec.onerror = function (e) {
       var m = { 'not-allowed': '沒有麥克風權限，請改用下方文字輸入（或到系統設定→應用程式→息息相記→權限開啟）', 'service-not-allowed': '這台裝置沒有語音辨識服務，請改用文字輸入', network: '語音辨識需要網路，請改用文字輸入' }[e.error];
@@ -352,4 +526,8 @@
   window.App = { heard: heard, state: function () { return state; } };
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.XixiNative) navigator.serviceWorker.register('sw.js').catch(error => console.error('無法啟用離線模式', error));
   render();
+  void backup.flush();
+  window.addEventListener('online', () => void backup.flush());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void backup.flush(); });
+  setInterval(() => { if (!document.hidden) void backup.flush(); }, 60000);
 })();

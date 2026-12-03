@@ -1,0 +1,6 @@
+#!/bin/sh
+# 把網頁檔複製進 APK assets（來源：xixi-test 的 目前的網頁版本）
+set -e
+SRC="${1:-$(dirname "$0")/..}"; DST="$(dirname "$0")/app/src/main/assets/www"
+rm -rf "$DST"; mkdir -p "$DST"
+for f in index.html app.js core.js stocks.js demo.js transfer.js cloud-backup.js android-shim.js sw.js manifest.webmanifest icon.svg icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do cp "$SRC/$f" "$DST/"; done

@@ -230,7 +230,7 @@
     var events = [];
     state.trades.forEach(function (t) { if (t.date <= today) events.push({ date: t.date, kind: 0, t: t }); });
     divs.received.forEach(function (d) { events.push({ date: d.ann.payDate, kind: 1, d: d }); });
-    events.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.kind - b.kind; });
+    events.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : b.kind - a.kind; });
     events.forEach(function (e) {
       if (e.kind === 0) {
         var t = e.t, p = get(t.code);

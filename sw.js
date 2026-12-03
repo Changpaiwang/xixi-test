@@ -1,7 +1,7 @@
-const VERSION = 'sxj-v9';
-const FILES = ['./', 'index.html', 'app.js?v=9', 'android-shim.js?v=9', 'core.js?v=9', 'stocks.js?v=9',
-  'demo.js?v=9', 'transfer.js?v=9', 'icon.svg?v=9', 'favicon.png?v=9', 'apple-touch-icon.png?v=9',
-  'icon-192.png?v=9', 'icon-512.png', 'icon-maskable-512.png', 'manifest.webmanifest'];
+const VERSION = 'sxj-v10';
+const FILES = ['./', 'index.html', 'app.js?v=10', 'android-shim.js?v=10', 'core.js?v=10', 'stocks.js?v=10',
+  'demo.js?v=10', 'transfer.js?v=10', 'cloud-backup.js?v=10', 'icon.svg?v=10', 'favicon.png?v=10', 'apple-touch-icon.png?v=10',
+  'icon-192.png?v=10', 'icon-512.png', 'icon-maskable-512.png', 'manifest.webmanifest'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(VERSION).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));
