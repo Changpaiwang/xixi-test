@@ -11,7 +11,10 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.util.AtomicFile;
+import android.util.JsonReader;
+import android.util.JsonToken;
 import android.util.Log;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -31,6 +34,10 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -47,6 +54,7 @@ public class MainActivity extends Activity {
     private boolean speechActive, speechDelivered;
     private String pendingName, pendingMime, pendingContent;
     private boolean micAsked;
+    private volatile boolean quoteBusy;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -95,14 +103,93 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        // 鍵盤升起時縮小網頁區，輸入欄位與按鈕才不會被鍵盤蓋住（Android 15 以上預設全螢幕，不會自動縮）
+        web.setOnApplyWindowInsetsListener((v, insets) -> {
+            int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            int bars = insets.getInsets(WindowInsets.Type.systemBars()).bottom;
+            // 鍵盤高度轉成網頁的 CSS 像素交給網頁，由網頁讓內容避開鍵盤
+            float dp = getResources().getDisplayMetrics().density;
+            int css = ime > bars ? Math.round(ime / dp) : 0; // 全螢幕顯示：鍵盤高度已含導覽列，整段都要讓開
+            android.util.Log.d("xixi", "ime=" + ime + " bars=" + bars + " css=" + css);
+            web.evaluateJavascript("window.__xixiIme&&window.__xixiIme(" + css + ")", null);
+            return insets;
+        });
         web.addJavascriptInterface(new Bridge(), "XixiNative");
         web.loadUrl(START_URL);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web == null) { super.onBackPressed(); return; }
+        web.evaluateJavascript("window.__xixiBack?window.__xixiBack():false", value -> {
+            if (!"true".equals(value)) finish();
+        });
     }
 
     private void toast(String m) { Toast.makeText(this, m, Toast.LENGTH_LONG).show(); }
 
     private void js(String call) {
         runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__xixiSpeech&&window.__xixiSpeech." + call, null); });
+    }
+
+    // ---- 收盤價（證交所、櫃買中心公開 OpenAPI；政府資料開放授權條款第 1 版）----
+    private static final String TWSE_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
+    private static final String TPEX_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes";
+
+    private JSONObject readQuotes(String address, String codeKey, String closeKey) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(40000);
+        c.setRequestProperty("Accept", "application/json");
+        c.setRequestProperty("User-Agent", "Xixi/0.2.6 (+support@hodagroup.tw)");
+        try {
+            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            JSONObject prices = new JSONObject();
+            String date = "";
+            try (InputStream in = c.getInputStream(); JsonReader r = new JsonReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                r.beginArray();
+                while (r.hasNext()) {
+                    String code = null, close = null, d = null;
+                    r.beginObject();
+                    while (r.hasNext()) {
+                        String name = r.nextName();
+                        if (r.peek() != JsonToken.STRING) { r.skipValue(); continue; }
+                        if (name.equals(codeKey)) code = r.nextString();
+                        else if (name.equals(closeKey)) close = r.nextString();
+                        else if (name.equals("Date")) d = r.nextString();
+                        else r.skipValue();
+                    }
+                    r.endObject();
+                    if (code == null || close == null || !close.matches("\\d+(\\.\\d+)?") || Double.parseDouble(close) <= 0) continue;
+                    if (d != null && d.matches("\\d{7}") && d.compareTo(date) > 0) date = d;
+                    prices.put(code, close);
+                }
+                r.endArray();
+            }
+            if (prices.length() == 0 || date.isEmpty()) throw new IOException("empty");
+            return new JSONObject().put("date", date).put("p", prices);
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private void fetchQuotesNow() {
+        JSONObject out = new JSONObject();
+        String failure = "";
+        try { out.put("twse", readQuotes(TWSE_URL, "Code", "ClosingPrice")); }
+        catch (Exception e) { Log.w("XixiQuotes", "TWSE failed", e); failure = e.getClass().getSimpleName(); }
+        try { out.put("tpex", readQuotes(TPEX_URL, "SecuritiesCompanyCode", "Close")); }
+        catch (Exception e) { Log.w("XixiQuotes", "TPEx failed", e); failure = e.getClass().getSimpleName(); }
+        final boolean any = out.has("twse") || out.has("tpex");
+        final String payload = out.toString();
+        final String reason = failure.isEmpty() ? "no data" : failure;
+        runOnUiThread(() -> {
+            quoteBusy = false;
+            if (web == null) return;
+            String call = any ? "result(" + JSONObject.quote(payload) + ")" : "error(" + JSONObject.quote(reason.contains("UnknownHost") || reason.contains("Connect") || reason.contains("Timeout") ? "網路無法連線" : "資料來源暫時無法使用") + ")";
+            web.evaluateJavascript("window.__xixiQuotes&&window.__xixiQuotes." + call, null);
+        });
     }
 
     // ---- 語音 ----
@@ -217,6 +304,13 @@ public class MainActivity extends Activity {
                 Log.e("XixiLedger", "Unable to save the ledger", e);
                 return false;
             }
+        }
+
+        @JavascriptInterface
+        public void fetchQuotes() {
+            if (quoteBusy) return;
+            quoteBusy = true;
+            new Thread(MainActivity.this::fetchQuotesNow, "xixi-quotes").start();
         }
 
         @JavascriptInterface

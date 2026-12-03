@@ -3,6 +3,8 @@
   'use strict';
 
   const columns = ['日期', '代號', '買/賣', '股數', '價格', '手續費', '稅'];
+  const fullColumns = columns.concat(['帳戶', '類別']); // 舊版 7 欄 CSV 仍可匯入（歸預設帳戶、現股）
+  const accountIdPattern = /^[\w-]{1,12}$/;
   const codePattern = /^[0-9A-Z]{4,6}$/;
   const idPattern = /^[\w-]{1,40}$/;
   const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -13,7 +15,7 @@
   const optionalMoney = (row, keys) => keys.every(key => row[key] === undefined || money(row[key]));
 
   function blankState() {
-    return { trades: [], announcements: [], overrides: {}, settings: { ...Core.DEFAULT_SETTINGS }, testDate: '' };
+    return { trades: [], announcements: [], accounts: [], overrides: {}, settings: { ...Core.DEFAULT_SETTINGS }, testDate: '' };
   }
 
   function exportBackup(state) {
@@ -27,7 +29,13 @@
     if (!record(file) || file.format !== 'sxj-backup' || file.version !== 1 || !record(file.state)) {
       throw new Error('請選擇息息相記匯出的第 1 版 JSON 備份。');
     }
-    const state = file.state;
+    const state = { ...file.state, accounts: file.state.accounts ?? [] };
+    if (record(state.settings)) state.settings = { ...Core.DEFAULT_SETTINGS, ...state.settings }; // 舊備份沒有新設定項時補預設值
+    if (!Array.isArray(state.accounts) || state.accounts.length > 20 || state.accounts.some((a, i) => !record(a) ||
+        !matches(a.id, accountIdPattern) || a.id === 'default' || typeof a.name !== 'string' || !a.name.trim() || a.name.length > 20 ||
+        state.accounts.findIndex(b => b.id === a.id) !== i)) {
+      throw new Error('備份中的帳戶資料格式有誤。');
+    }
     if (!Array.isArray(state.trades) || !Array.isArray(state.announcements) || !record(state.overrides) ||
         !record(state.settings) || !(state.testDate === '' || validDate(state.testDate))) {
       throw new Error('備份缺少交易、公告、股息更正、費率或測試日期，或其格式有誤。');
@@ -44,7 +52,9 @@
     }
     verifyRows(state.trades, '交易', row => validDate(row.date) && ['buy', 'sell'].includes(row.side) &&
       money(row.shares) && row.shares > 0 && money(row.price) && row.price > 0 &&
-      money(row.shares * row.price) && optionalMoney(row, ['fee', 'tax']));
+      money(row.shares * row.price) && optionalMoney(row, ['fee', 'tax']) &&
+      (row.kind === undefined || ['spot', 'intraday'].includes(row.kind)) &&
+      (row.accountId === undefined || row.accountId === 'default' || state.accounts.some(a => a.id === row.accountId)));
     verifyRows(state.announcements, '公告', row => validDate(row.exDate) && validDate(row.payDate) &&
       Core.validAnn(row) && optionalMoney(row, ['cash', 'stockRatio', 'nhiPerShare', 'wireFee']) &&
       (row.src === undefined || typeof row.src === 'string'));
@@ -61,9 +71,11 @@
   function exportTrades(state) {
     const rows = state.trades.map(trade => {
       const { fee, tax } = Core.tradeCosts(trade, trade.shares, state.settings);
-      return [trade.date, trade.code, trade.side === 'buy' ? '買' : '賣', trade.shares, trade.price, fee, tax];
+      const account = Core.accounts(state).find(a => a.id === Core.accountOf(trade, state));
+      return [trade.date, trade.code, trade.side === 'buy' ? '買' : '賣', trade.shares, trade.price, fee, tax,
+        account.name.replace(/[",\r\n]/g, ' '), Core.kindOf(trade) === 'intraday' ? '當沖' : '現股'];
     });
-    return '\uFEFF' + [columns, ...rows].map(row => row.join(',')).join('\r\n') + '\r\n';
+    return '\uFEFF' + [fullColumns, ...rows].map(row => row.join(',')).join('\r\n') + '\r\n';
   }
 
   function csvRows(text) {
@@ -108,10 +120,11 @@
   function parseTrades(text, state, today, stocks) {
     const rows = csvRows(text);
     const header = rows.shift();
-    if (!header || header.error || header.cells.length !== columns.length ||
-        header.cells.some((value, index) => value !== columns[index])) {
+    const width = header?.cells.length === fullColumns.length ? fullColumns.length : columns.length;
+    if (!header || header.error || header.cells.length !== width ||
+        header.cells.some((value, index) => value !== fullColumns[index])) {
       const garbled = text.includes('\uFFFD') ? '檔案疑似不是 UTF-8 編碼（例如 Big5），請在 Excel 另存為「CSV UTF-8（逗號分隔）」。' : '';
-      return { trades: [], errors: ['第 ' + (header?.line || 1) + ' 列：欄名依序應為「' + columns.join('、') + '」。' + garbled] };
+      return { trades: [], errors: ['第 ' + (header?.line || 1) + ' 列：欄名依序應為「' + columns.join('、') + '」，可再加「帳戶、類別」。' + garbled] };
     }
     if (!rows.length) return { trades: [], errors: ['檔案沒有交易明細。'] };
 
@@ -121,11 +134,11 @@
 
     for (const row of rows) {
       const issues = [];
-      const [rawDate, cellCode, action, shares, price, fee, tax] = row.cells;
+      const [rawDate, cellCode, action, shares, price, fee, tax, accountName = '預設帳戶', category = '現股'] = row.cells;
       let date = rawDate, rawCode = cellCode;
       if (row.error) issues.push(row.error);
-      else if (row.cells.length !== columns.length) {
-        issues.push('必須有 7 欄' + (row.cells.length > columns.length ? '（若數字含千分位逗號，請拿掉千分位逗號）' : ''));
+      else if (row.cells.length !== width) {
+        issues.push('必須有 ' + width + ' 欄' + (row.cells.length > columns.length ? '（若數字含千分位逗號，請拿掉千分位逗號）' : ''));
       } else {
         const slash = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(rawDate);
         if (slash) date = slash[1] + '-' + slash[2].padStart(2, '0') + '-' + slash[3].padStart(2, '0');
@@ -142,6 +155,8 @@
         if (!grouped(price) && (!decimal(price) || Number(price) <= 0 || !money(Number(shares) * Number(price)))) issues.push('價格或成交金額無效');
         if (!grouped(fee) && !decimal(fee)) issues.push('手續費須為 0 以上的數字');
         if (!grouped(tax) && !decimal(tax)) issues.push('稅須為 0 以上的數字');
+        if (!Core.accounts(state).some(a => a.name === accountName)) issues.push('找不到帳戶「' + accountName + '」，請先在設定新增同名帳戶');
+        if (!['現股', '當沖'].includes(category)) issues.push('類別須填現股或當沖');
       }
       if (issues.length) {
         errors.set(row.line, issues.join('、'));
@@ -149,7 +164,9 @@
       }
       const id = 'c' + globalThis.crypto.randomUUID();
       trades.push({ id, date, code: rawCode.toUpperCase(), side: direction.get(action),
-        shares: Number(shares), price: Number(price), fee: Number(fee), tax: Number(tax) });
+        shares: Number(shares), price: Number(price), fee: Number(fee), tax: Number(tax),
+        ...(accountName === '預設帳戶' ? {} : { accountId: Core.accounts(state).find(a => a.name === accountName).id }),
+        ...(category === '當沖' ? { kind: 'intraday' } : {}) });
       importedLines.set(id, row.line);
     }
     // 有格式錯誤時先讓使用者修正整份檔案，避免錯誤的買進列引發後續賣出誤報。
@@ -167,7 +184,7 @@
         }
       }
     }
-    const key = t => [t.date, t.code, t.side, t.shares, t.price].join('|');
+    const key = t => [t.date, t.code, t.side, t.shares, t.price, Core.accountOf(t, state), Core.kindOf(t)].join('|');
     const seen = new Set(state.trades.map(key));
     const duplicates = errors.size ? 0 : trades.filter(t => seen.has(key(t))).length;
     return {

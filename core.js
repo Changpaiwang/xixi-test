@@ -12,7 +12,8 @@
     taxBondEtf: 0,         // 債券 ETF 證交稅（停徵中；2027 起延長修法未三讀，依交割日判斷）
     nhiRate: 0.0211,       // 二代健保補充保費費率
     nhiThreshold: 20000,   // 單筆達此金額才扣
-    wireFee: 10            // 股息匯費
+    wireFee: 10,           // 股息匯費
+    dayTradeTaxFactor: 0.5 // 當沖證交稅折數（現行優惠減半；優惠調整時可改，1＝不打折）
   };
 
   // ---------- 小工具 ----------
@@ -122,6 +123,7 @@
     }
 
     // 買賣
+    if (/當沖|當日沖銷/.test(text)) out.kind = 'intraday';
     if (/賣/.test(text)) out.side = 'sell';
     else if (/買/.test(text)) out.side = 'buy';
 
@@ -147,25 +149,42 @@
   }
 
   // ---------- 手續費與稅 ----------
-  function calcCosts(side, code, shares, price, s) {
+  function calcCosts(side, code, shares, price, s, kind) {
     s = s || DEFAULT_SETTINGS;
     var amount = roundX(shares * price);
     var minFee = shares < 1000 ? (s.minFeeOdd != null ? s.minFeeOdd : s.minFee) : s.minFee;
     var fee = Math.max(minFee, floorX(amount * s.feeRate * s.feeDiscount));
     var rate = isBondEtf(code) ? s.taxBondEtf : (isEtf(code) ? s.taxEtf : s.taxStock);
+    if (kind === 'intraday') rate *= s.dayTradeTaxFactor != null ? s.dayTradeTaxFactor : 1;
     var tax = side === 'sell' ? floorX(amount * rate) : 0;
     var net = side === 'buy' ? -(amount + fee) : amount - fee - tax;
     return { amount: amount, fee: fee, tax: tax, net: net };
   }
 
   function tradeCosts(trade, shares, settings) {
-    var cost = calcCosts(trade.side, trade.code, shares, trade.price, settings);
+    var cost = calcCosts(trade.side, trade.code, shares, trade.price, settings, trade.kind === 'intraday' ? 'intraday' : 'spot');
     if (shares === trade.shares) {
       if (Number.isFinite(trade.fee) && trade.fee >= 0) cost.fee = trade.fee;
       if (Number.isFinite(trade.tax) && trade.tax >= 0) cost.tax = trade.tax;
       cost.net = (trade.side === 'buy' ? -cost.amount : cost.amount) - cost.fee - cost.tax;
     }
     return cost;
+  }
+
+  var defaultAccount = { id: 'default', name: '預設帳戶' };
+  function accounts(state) { return [defaultAccount].concat(state.accounts || []); }
+  function accountOf(trade, state) {
+    var id = trade.accountId || defaultAccount.id;
+    return !state || accounts(state).some(function (a) { return a.id === id; }) ? id : defaultAccount.id; // 帳戶已不存在時歸預設帳戶，交易不會消失
+  }
+  function kindOf(trade) { return trade.kind === 'intraday' ? 'intraday' : 'spot'; }
+  function dividendKey(annId, accountId) {
+    return accountId === defaultAccount.id ? annId : annId + '__' + accountId;
+  }
+  function spotAccounts(state, accountId) {
+    return accounts(state).filter(a => !accountId || a.id === accountId).map(a => ({
+      ...state, accountId: a.id, trades: state.trades.filter(t => accountOf(t, state) === a.id && kindOf(t) === 'spot')
+    }));
   }
 
   // ---------- 持股（某日之前） ----------
@@ -198,7 +217,15 @@
       isFinite(a.cash || 0) && (a.cash || 0) >= 0 && isFinite(a.stockRatio || 0) && (a.stockRatio || 0) >= 0;
   }
 
-  function allDividends(state, today) {
+  function allDividends(state, today, accountId) {
+    const results = spotAccounts(state, accountId).map(ledger => accountDividends(ledger, today));
+    return {
+      received: results.flatMap(d => d.received).sort((a, b) => a.ann.payDate.localeCompare(b.ann.payDate)),
+      expected: results.flatMap(d => d.expected).sort((a, b) => a.ann.exDate.localeCompare(b.ann.exDate))
+    };
+  }
+
+  function accountDividends(state, today) {
     var s = state.settings || DEFAULT_SETTINGS;
     var seen = {};
     var anns = (state.announcements || []).filter(function (a) { return validAnn(a); }).reverse()
@@ -210,7 +237,9 @@
       var stockShares = (extra[a.code] || []).filter(function (x) { return x.date < a.exDate; }).reduce(function (n, x) { return n + x.shares; }, 0);
       var d = dividendFor(a, state.trades, s, stockShares);
       if (d.entitled <= 0) return;
-      var ov = (state.overrides || {})[a.id];
+      d.accountId = state.accountId;
+      d.key = dividendKey(a.id, d.accountId);
+      var ov = (state.overrides || {})[d.key];
       if (ov != null && isFinite(ov) && Number(ov) >= 0) { d.net = Number(ov); d.overridden = true; }
       if (d.addShares) (extra[a.code] = extra[a.code] || []).push({ date: a.payDate, shares: d.addShares });
       if (a.payDate <= today) { d.status = 'received'; received.push(d); }
@@ -220,9 +249,9 @@
   }
 
   // ---------- 持股與含息報酬 ----------
-  function portfolio(state, today, prices) {
+  function spotHoldings(state, today) {
     var s = state.settings || DEFAULT_SETTINGS;
-    var divs = allDividends(state, today);
+    var divs = accountDividends(state, today);
     var map = {};
     function get(code) {
       return map[code] || (map[code] = { code: code, shares: 0, cost: 0, invested: 0, realized: 0, divNet: 0, divGross: 0, nhi: 0, trades: [], dividends: [] });
@@ -237,11 +266,14 @@
         // 賣超過持股：只認可賣股數（費稅也依可賣股數重算），避免已實現損益虛增
         var qty = t.side === 'sell' ? Math.min(t.shares, p.shares) : t.shares;
         var c = tradeCosts(t, qty, s);
-        p.trades.push(Object.assign({}, t, c, qty !== t.shares ? { shares: qty, clipped: t.shares } : {}));
+        const booked = { ...t, ...c, shares: qty };
+        if (qty !== t.shares) booked.clipped = t.shares;
+        p.trades.push(booked);
         if (t.side === 'buy') { p.shares += qty; p.cost -= c.net; p.invested -= c.net; }
         else if (qty > 0) {
           var costOut = p.cost * qty / p.shares;
-          p.realized += c.net - costOut; p.cost -= costOut; p.shares -= qty;
+          booked.realized = c.net - costOut;
+          p.realized += booked.realized; p.cost -= costOut; p.shares -= qty;
         }
       } else {
         var q = get(e.d.ann.code);
@@ -249,25 +281,96 @@
         q.shares += e.d.addShares;
       }
     });
-    var list = Object.keys(map).map(function (k) {
-      var p = map[k];
-      p.price = prices[k] != null ? prices[k] : 0;
-      p.mv = roundX(p.shares * p.price);
+    return Object.values(map);
+  }
+
+  function intradayReport(trades, settings, state) {
+    const groups = new Map();
+    for (const trade of trades) {
+      const key = [accountOf(trade, state), trade.code, trade.date].join('|');
+      if (!groups.has(key)) groups.set(key, { buy: [], sell: [] });
+      groups.get(key)[trade.side].push({ trade, left: trade.shares, cost: tradeCosts(trade, trade.shares, settings) });
+    }
+    const matched = [];
+    let unmatched = 0;
+    for (const { buy, sell } of groups.values()) {
+      let b = 0, s = 0;
+      while (b < buy.length && s < sell.length) {
+        const entry = buy[b], exit = sell[s];
+        const shares = Math.min(entry.left, exit.left);
+        const net = entry.cost.net * shares / entry.trade.shares + exit.cost.net * shares / exit.trade.shares;
+        matched.push({ date: exit.trade.date, realized: net });
+        entry.left -= shares;
+        exit.left -= shares;
+        if (entry.left === 0) b++;
+        if (exit.left === 0) s++;
+      }
+      unmatched += buy.slice(b).concat(sell.slice(s)).reduce((sum, row) => sum + row.left, 0);
+    }
+    return { matched, unmatched, realized: Math.round(matched.reduce((sum, row) => sum + row.realized, 0)) };
+  }
+
+  function portfolio(state, today, prices, accountId) {
+    const positions = new Map();
+    for (const ledger of spotAccounts(state, accountId)) {
+      for (const h of spotHoldings(ledger, today)) {
+        if (!positions.has(h.code)) {
+          positions.set(h.code, h);
+          continue;
+        }
+        const combined = positions.get(h.code);
+        for (const key of ['shares', 'cost', 'invested', 'realized', 'divNet', 'divGross', 'nhi']) combined[key] += h[key];
+        combined.trades.push(...h.trades);
+        combined.dividends.push(...h.dividends);
+      }
+    }
+    const divs = allDividends(state, today, accountId);
+    const dayTrades = state.trades.filter(t => t.date <= today && kindOf(t) === 'intraday' && (!accountId || accountOf(t, state) === accountId));
+    dayTrades.sort((a, b) => a.date.localeCompare(b.date));
+    const intraday = intradayReport(dayTrades, state.settings, state);
+    var list = Array.from(positions.values(), function (p) {
+      p.trades.sort((a, b) => a.date.localeCompare(b.date));
+      p.dividends.sort((a, b) => a.ann.payDate.localeCompare(b.ann.payDate));
+      p.price = prices[p.code] ?? null;
+      p.mv = p.price === null ? null : roundX(p.shares * p.price);
       p.cost = Math.round(p.cost); p.realized = Math.round(p.realized);
-      p.unrealized = p.mv - p.cost;
-      p.totalReturn = p.unrealized + p.realized + p.divNet;
+      p.unrealized = p.mv === null ? null : p.mv - p.cost;
+      p.totalReturn = p.unrealized === null && p.shares ? null : p.unrealized + p.realized + p.divNet;
       p.totalReturnPct = p.invested ? p.totalReturn / p.invested : 0;
       p.recoveredPct = p.cost > 0 ? p.divNet / p.cost : null;
       p.avgCost = p.shares ? p.cost / p.shares : 0;
       return p;
     });
     var sum = list.reduce(function (a, p) {
-      a.mv += p.mv; a.cost += p.cost; a.invested += p.invested; a.realized += p.realized; a.divNet += p.divNet; a.totalReturn += p.totalReturn; return a;
-    }, { mv: 0, cost: 0, invested: 0, realized: 0, divNet: 0, totalReturn: 0 });
+      a.mv += p.mv; a.cost += p.cost; a.invested += p.invested; a.realized += p.realized; a.divNet += p.divNet;
+      a.totalReturn += p.totalReturn;
+      a.missingPrices += p.price === null && p.shares > 0 ? 1 : 0;
+      return a;
+    }, { mv: 0, cost: 0, invested: 0, realized: 0, divNet: 0, totalReturn: 0, missingPrices: 0 });
     sum.totalReturnPct = sum.invested ? sum.totalReturn / sum.invested : 0;
     sum.recoveredPct = sum.cost ? sum.divNet / sum.cost : null;
     sum.yearDiv = divs.received.filter(function (d) { return d.ann.payDate.slice(0, 4) === today.slice(0, 4); }).reduce(function (n, d) { return n + d.net; }, 0);
-    return { holdings: list, sum: sum, dividends: divs };
+    return { holdings: list, sum: sum, dividends: divs, dayTrades, intraday };
+  }
+
+  function annualReport(state, today, year, accountId) {
+    const pf = portfolio(state, today, {}, accountId);
+    const inYear = date => date.slice(0, 4) === String(year);
+    const spot = pf.holdings.flatMap(h => h.trades).filter(t => t.shares > 0 && inYear(t.date));
+    const day = pf.dayTrades.filter(t => inYear(t.date));
+    const costs = spot.concat(day.map(t => tradeCosts(t, t.shares, state.settings)));
+    const dividends = pf.dividends.received.filter(d => inYear(d.ann.payDate));
+    return {
+      spot: Math.round(spot.reduce((sum, t) => sum + (t.realized || 0), 0)),
+      intraday: intradayReport(day, state.settings, state).realized,
+      cash: dividends.reduce((sum, d) => sum + d.net, 0),
+      stock: dividends.reduce((sum, d) => sum + d.addShares, 0),
+      fees: costs.reduce((sum, t) => sum + t.fee, 0),
+      tax: costs.reduce((sum, t) => sum + t.tax, 0),
+      nhi: dividends.reduce((sum, d) => sum + d.nhi, 0),
+      wire: dividends.reduce((sum, d) => sum + d.fee, 0),
+      unmatched: intradayReport(day, state.settings, state).unmatched
+    };
   }
 
   // 某日收盤後的持股（含已入帳配股），給賣出上限用
@@ -277,6 +380,6 @@
   }
 
   var api = { DEFAULT_SETTINGS: DEFAULT_SETTINGS, parseSentence: parseSentence, calcCosts: calcCosts, tradeCosts: tradeCosts, cnToArabic: cnToArabic,
-    sharesBefore: sharesBefore, validAnn: validAnn, holdingOn: holdingOn, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
+    accounts, accountOf, kindOf, dividendKey, annualReport, sharesBefore: sharesBefore, validAnn: validAnn, holdingOn: holdingOn, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);
