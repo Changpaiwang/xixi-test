@@ -163,10 +163,18 @@
         continue;
       }
       const id = 'c' + globalThis.crypto.randomUUID();
-      trades.push({ id, date, code: rawCode.toUpperCase(), side: direction.get(action),
-        shares: Number(shares), price: Number(price), fee: Number(fee), tax: Number(tax),
+      const trade = { id, date, code: rawCode.toUpperCase(), side: direction.get(action),
+        shares: Number(shares), price: Number(price),
         ...(accountName === '預設帳戶' ? {} : { accountId: Core.accounts(state).find(a => a.name === accountName).id }),
-        ...(category === '當沖' ? { kind: 'intraday' } : {}) });
+        ...(category === '當沖' ? { kind: 'intraday' } : {}) };
+      // 檔案裡的手續費與稅若等於系統自動算出的金額（現行設定，或當沖未打折的稅），就不鎖定金額，之後改折數／費率報表會跟著變；
+      // 只有人工改過、和自動值都不同的數字才原樣保留。
+      const auto = Core.calcCosts(trade.side, trade.code, trade.shares, trade.price, state.settings, Core.kindOf(trade));
+      const full = category === '當沖' ? Core.calcCosts(trade.side, trade.code, trade.shares, trade.price,
+        { ...state.settings, dayTradeTaxFactor: 1 }, 'intraday') : auto;
+      if (Number(fee) !== auto.fee) trade.fee = Number(fee);
+      if (Number(tax) !== auto.tax && Number(tax) !== full.tax) trade.tax = Number(tax);
+      trades.push(trade);
       importedLines.set(id, row.line);
     }
     // 有格式錯誤時先讓使用者修正整份檔案，避免錯誤的買進列引發後續賣出誤報。

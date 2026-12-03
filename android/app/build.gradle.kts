@@ -3,7 +3,7 @@ plugins { id("com.android.application") }
 android {
     namespace = "com.hoda.xixi"; compileSdk = 36
     defaultConfig {
-        applicationId = "com.hoda.xixi"; minSdk = 26; targetSdk = 36; versionCode = 3; versionName = "0.2.6"
+        applicationId = "com.hoda.xixi"; minSdk = 26; targetSdk = 36; versionCode = 4; versionName = "0.2.7"
     }
     signingConfigs {
         create("release") {

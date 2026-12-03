@@ -136,3 +136,27 @@ test('賣出沖銷、編輯、刪除的庫存結果沒有退步（賣 31 股剩 
   state.trades.pop();
   assert.equal(Core.holdingOn(state, 'T001', today), 100);
 });
+
+test('P3-3：匯入的交易依目前當沖折數重算，報表與設定一致', () => {
+  // 以折數 1 匯出（當沖 2330 買 1000 股 @500、賣 1000 股 @510），之後設定改回 0.5 再匯入
+  const mk = factor => ({ ...base(), settings: { ...Core.DEFAULT_SETTINGS, dayTradeTaxFactor: factor }, trades: [
+    { id: 'b1', date: '2026-03-02', code: '2330', side: 'buy', shares: 1000, price: 500, kind: 'intraday' },
+    { id: 's1', date: '2026-03-02', code: '2330', side: 'sell', shares: 1000, price: 510, kind: 'intraday' }] });
+  const csv = Transfer.exportTrades(mk(1));
+  const target = { ...mk(0.5), trades: [] };
+  const parsed = Transfer.parseTrades(csv, target, today, STOCKS);
+  assert.deepEqual(parsed.errors, []);
+  const state = { ...target, trades: parsed.trades };
+  const profit = Core.annualReport(state, today, 2026).intraday;
+  const expected = Core.annualReport(mk(0.5), today, 2026).intraday;
+  assert.equal(profit, expected, '匯入後損益應等於折數 0.5 的直接記帳結果');
+  const sell = parsed.trades.find(t => t.side === 'sell');
+  assert.equal(sell.tax, undefined, '稅不應被鎖成匯出當時的金額');
+  // 改成折數 1 後，報表要跟著變
+  const flipped = { ...state, settings: { ...state.settings, dayTradeTaxFactor: 1 } };
+  assert.notEqual(Core.annualReport(flipped, today, 2026).intraday, profit);
+  // 人工改過的稅仍保留
+  const custom = csv.replace(/(賣,1000,510,)\d+,\d+/, '$1' + '10,7');
+  const kept = Transfer.parseTrades(custom, target, today, STOCKS).trades.find(t => t.side === 'sell');
+  assert.equal(kept.tax, 7);
+});

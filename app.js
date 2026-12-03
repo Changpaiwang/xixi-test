@@ -489,7 +489,7 @@
     };
     $('backupIn').onclick = () => pickFile('backup', '.json,application/json');
     $('csvIn').onclick = () => pickFile('csv', '.csv,text/csv');
-    $('clearData').onclick = () => confirmTransfer('清空本機資料', '將刪除本機所有交易、配息公告、股息更正與設定。請先匯出備份。', '確認清空', Transfer.blankState(), '已清空本機資料。');
+    $('clearData').onclick = () => confirmTransfer('清空本機資料', '將刪除本機所有交易、券商帳戶、配息公告、股息更正與設定。請先匯出備份。', '確認清空', Transfer.blankState(), '已清空本機資料。');
     $('reset').onclick = () => confirmTransfer('重設為示範資料', '將以合成示範資料取代本機所有紀錄與設定。請先匯出備份。', '確認重設', fresh(), '已重設為示範資料。');
   }
 
@@ -619,8 +619,8 @@
     confirmDirty = () => !submitted && JSON.stringify(d) !== initial;
     $('sheet').classList.add('show');
   }
-  var confirmDirty = null;
-  function closeSheet() { confirmDirty = null; $('sheet').classList.remove('show'); }
+  var confirmDirty = null, dvBack = null;
+  function closeSheet() { confirmDirty = null; dvBack = null; $('sheet').classList.remove('show'); }
   $('sheet').onclick = function (e) { if (e.target.id === 'sheet') closeSheet(); };
 
   function heard(text) { openConfirm(Core.parseSentence(text, STOCKS, today())); }
@@ -686,9 +686,12 @@
       line('<b>' + (d.overridden ? '實收（手動更正）' : '實收') + '</b>', '<b>' + fmt(d.net) + '</b>') +
       '<div id="dvForm" hidden><div class="say" style="margin-top:8px"><input id="dvAmt" type="number" inputmode="numeric" min="0" step="1" value="' + d.net + '" aria-label="存摺上實際入帳的金額（元）"><button class="btn" id="dvSave">儲存</button></div><div class="k">填存摺上實際入帳的金額（元）。</div></div>' +
       '<div class="row2" id="dvRow"><button class="btn sec" id="dvEdit">更正實收金額</button>' + (d.overridden ? '<button class="btn sec" id="dvAuto">恢復自動計算</button>' : '<button class="btn sec" id="dvClose">關閉</button>') + '</div>';
-    var back = function () { save(); render(); if (code && code !== true) openDetail(code); else closeSheet(); };
+    var leaveDiv = function () { confirmDirty = null; dvBack = null; if (code && code !== true) openDetail(code); else closeSheet(); };
+    dvBack = leaveDiv; confirmDirty = null;
+    var back = function () { save(); render(); leaveDiv(); };
     $('dvEdit').onclick = function () {
       $('dvRow').hidden = true; $('dvForm').hidden = false; $('dvAmt').focus(); $('dvAmt').select();
+      confirmDirty = function () { return $('dvForm') && !$('dvForm').hidden && String($('dvAmt').value).trim() !== String(d.net); };
     };
     $('dvSave').onclick = function () {
       var v = $('dvAmt').value, n = Number(String(v).replace(/,/g, '').trim());
@@ -784,9 +787,10 @@
     var dlg = document.querySelector('dialog[open]');
     if (dlg) { dlg.close(); return true; }
     if ($('sheet').classList.contains('show')) {
+      var leave = dvBack || closeSheet;
       if (confirmDirty && confirmDirty()) {
-        chooseDialog('放棄尚未儲存的內容？', '這筆交易還沒入帳，離開後填的內容會消失。', { '放棄並返回': function () { closeSheet(); } });
-      } else closeSheet();
+        chooseDialog('放棄尚未儲存的內容？', dvBack ? '更正的金額還沒儲存，離開後填的內容會消失。' : '這筆交易還沒入帳，離開後填的內容會消失。', { '放棄並返回': function () { leave(); } });
+      } else leave();
       return true;
     }
     if (tab !== 'home') { tab = 'home'; render(); window.scrollTo(0, 0); return true; }
