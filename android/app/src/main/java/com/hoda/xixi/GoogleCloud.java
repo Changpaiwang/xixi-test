@@ -69,7 +69,12 @@ final class GoogleCloud {
         this.act = act;
         this.clientId = clientId == null ? "" : clientId.trim();
         this.prefs = act.getSharedPreferences("xixi_google", Activity.MODE_PRIVATE);
-        this.drive = new DriveClient(GoogleCloud::send, this::accessToken);
+        this.drive = new DriveClient(GoogleCloud::send, refresh -> {
+            if (!configured()) throw new DriveClient.CloudException("not-configured", "尚未設定 Google 用戶端");
+            String email = prefs.getString("email", null);
+            if (email == null) throw new DriveClient.CloudException("no-account", "請先登入 Google");
+            return accessToken(email, false);
+        });
     }
 
     boolean configured() { return !clientId.isEmpty(); }
@@ -112,14 +117,13 @@ final class GoogleCloud {
                                 done.fail("failed", "不是 Google 帳號"); return;
                             }
                             GoogleIdTokenCredential g = GoogleIdTokenCredential.createFrom(r.getCredential().getData());
-                            prefs.edit().putString("email", g.getId()).apply();
-                            accessToken(false); // 立刻取得 Drive 授權（可能跳出同意畫面）
+                            accessToken(g.getId(), true);
                             JSONObject out = new JSONObject();
                             out.put("id", subject(g.getIdToken(), g.getId()));
                             out.put("email", g.getId());
+                            prefs.edit().putString("email", g.getId()).apply();
                             done.ok(out.toString());
                         } catch (DriveClient.CloudException e) {
-                            prefs.edit().remove("email").apply();
                             done.fail(e.code, e.getMessage());
                         } catch (Exception e) {
                             done.fail("failed", String.valueOf(e.getMessage()));
@@ -152,28 +156,32 @@ final class GoogleCloud {
     }
 
     // ---- 授權（Drive appdata）----
-    private String accessToken(boolean refresh) throws DriveClient.CloudException {
+    private String accessToken(String email, boolean interactive) throws DriveClient.CloudException {
         AuthorizationRequest.Builder b = AuthorizationRequest.builder()
-                .setRequestedScopes(Collections.singletonList(new Scope(SCOPE)));
-        String email = prefs.getString("email", null);
-        if (email != null) b.setAccount(new Account(email, "com.google"));
+                .setRequestedScopes(Collections.singletonList(new Scope(SCOPE)))
+                .setAccount(new Account(email, "com.google"));
         try {
             AuthorizationResult r = Tasks.await(Identity.getAuthorizationClient(act).authorize(b.build()), 30, TimeUnit.SECONDS);
             if (r.hasResolution()) {
+                if (!interactive) throw new DriveClient.CloudException("auth", "請重新登入 Google 以授權備份");
                 CompletableFuture<AuthorizationResult> f = new CompletableFuture<>();
-                pendingAuth = f;
                 IntentSender sender = r.getPendingIntent().getIntentSender();
+                pendingAuth = f;
                 act.runOnUiThread(() -> {
                     try { act.startIntentSenderForResult(sender, REQ_AUTH, null, 0, 0, 0); }
                     catch (IntentSender.SendIntentException e) { f.completeExceptionally(e); }
                 });
-                r = f.get(5, TimeUnit.MINUTES);
+                try { r = f.get(5, TimeUnit.MINUTES); }
+                finally { pendingAuth = null; }
             }
             if (r.getAccessToken() == null) throw new DriveClient.CloudException("auth", "沒有取得 Drive 授權");
             return r.getAccessToken();
         } catch (ExecutionException e) {
             Throwable c = e.getCause();
-            if (c instanceof ApiException && ((ApiException) c).getStatusCode() == 16) throw new DriveClient.CloudException("cancelled", "已取消授權");
+            if (c instanceof ApiException && ((ApiException) c).getStatusCode() == 16) {
+                throw new DriveClient.CloudException(interactive ? "cancelled" : "auth",
+                        interactive ? "已取消授權" : "請重新登入 Google 以授權備份");
+            }
             if (c instanceof ApiException && ((ApiException) c).getStatusCode() == 7) throw new DriveClient.CloudException("offline", "網路無法連線");
             if (c instanceof java.io.IOException) throw new DriveClient.CloudException("offline", "網路無法連線");
             throw new DriveClient.CloudException("auth", "Google 授權失敗：" + (c == null ? e.getMessage() : c.getMessage()));

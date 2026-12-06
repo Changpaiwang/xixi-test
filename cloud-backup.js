@@ -44,8 +44,9 @@
     };
   }
 
-  function create({ drive, storage, snapshot, validate, replace, changed }) {
-    const key = 'sxj-backup-session-v1';
+  function create({ drive, storage, snapshot, validate, replace, changed, realCloud = false }) {
+    // 模擬登入的紀錄只能由測試版讀取。正式版使用獨立的登入狀態，帳本維持原位。
+    const key = realCloud ? 'sxj-google-backup-session-v1' : 'sxj-backup-session-v1';
     let session = JSON.parse(storage.getItem(key) || 'null');
     let busy = false, rerun = false;
     let phase = session ? 'waiting' : 'signed-out';
@@ -80,8 +81,8 @@
       try {
         return await action();
       } catch (error) {
-        // 使用者取消登入、尚未設定用戶端、授權失效：不是「備份失敗」，保留原本狀態並回報原因
         if (['cancelled', 'not-configured', 'no-account', 'auth'].includes(error.code)) {
+          if (realCloud && session && error.code !== 'cancelled') saveSession(null);
           lastError = error.code;
           status(session ? (error.code === 'auth' ? 'failed' : phase) : 'signed-out');
           return false;

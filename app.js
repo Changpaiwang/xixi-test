@@ -133,13 +133,14 @@
 
   // 真的 Google 雲端只在 Android release 版啟用；網頁測試站與 debug 版（QA 用）使用假雲端
   const REAL_CLOUD = !!(window.XixiNative && window.XixiNative.realCloud && window.XixiNative.cloudCall && window.XixiNative.realCloud());
-  const APP_VERSION = '0.2.8';
+  const APP_VERSION = '0.2.9';
   (function appBanner() {
     var b = document.getElementById('demoBanner');
     if (b && window.XixiNative) b.hidden = true; // App 內不顯示「存於瀏覽器」的網頁版提示
   })();
   const backup = CloudBackup.create({
     drive: REAL_CLOUD ? NativeDrive.create(window.XixiNative) : CloudBackup.fakeDrive(localStorage, () => navigator.onLine),
+    realCloud: REAL_CLOUD,
     storage: localStorage,
     snapshot: () => {
       if (readLedger() !== stored) throw new Error('stale local ledger');
@@ -156,12 +157,16 @@
   function updateBackupStatus(info = backup.view()) {
     const status = $('cloudStatus');
     if (!status) return;
+    if (Boolean(info.account) !== Boolean($('cloudSettings') || $('cloudLogout'))) {
+      render();
+      return;
+    }
     const time = info.at && new Date(info.at);
     const stamp = time && ((Core.ymd(time) === Core.ymd(new Date()) ? '今天' : Core.ymd(time)) +
       ' ' + time.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }));
     const message = {
       'signed-out': { 'not-configured': 'Google 登入尚未啟用，目前只能在本機記帳', 'no-account': '這支手機沒有可用的 Google 帳號，請先到系統設定新增',
-        cancelled: '已取消登入' }[info.error] || '本機記帳可直接使用',
+        cancelled: '已取消登入', auth: 'Google 授權已失效。請重新登入以開啟備份，本機記帳仍可使用。' }[info.error] || '本機記帳可直接使用',
       waiting: '正在檢查備份',
       offline: '備份待補傳，網路恢復後會重試',
       failed: '備份操作失敗，請在設定中重試',
