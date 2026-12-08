@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const Cloud = require('../cloud-backup.js');
 const Core = require('../core.js');
 const Transfer = require('../transfer.js');
+const demo = require('../demo.js');
 
 function storage() {
   const records = new Map();
@@ -24,7 +25,7 @@ function device(local, drive) {
   const backup = Cloud.create({
     drive, storage: local,
     snapshot: () => ({ content: Transfer.exportBackup(ledger()), received }),
-    validate: Transfer.restoreBackup, replace: save, changed() {}
+    validate: Transfer.restoreBackup, replace: save, demoTrades: demo.trades, changed() {}
   });
   return { ledger, save, backup, recordDividends: value => { received = value; } };
 }
@@ -122,6 +123,52 @@ test('多裝置若已有更新，舊裝置不得自動覆寫', async () => {
   assert.equal(await older.backup.flush(), false);
   assert.equal(older.backup.view().phase, 'restore');
   assert.deepEqual(Transfer.restoreBackup((await drive.read('a', Cloud.folder)).content).trades, [buy]);
+});
+
+test('清空與重設後保留雲端 8 筆原交易，重開仍暫停且可完整還原', async () => {
+  const original = {
+    ...Transfer.blankState(),
+    trades: [...demo.trades, buy, sale],
+    announcements: demo.announcements,
+    settings: { ...Core.DEFAULT_SETTINGS, feeDiscount: 0.6 },
+    testDate: today
+  };
+  for (const replacement of [
+    Transfer.blankState(),
+    { ...Transfer.blankState(), trades: demo.trades, announcements: demo.announcements }
+  ]) {
+    const local = storage();
+    const cloud = Cloud.fakeDrive(storage(), () => true);
+    const phone = device(local, cloud);
+    phone.save(original);
+    await phone.backup.signIn('a');
+    const before = await cloud.read('a', Cloud.folder);
+    assert.equal(Transfer.restoreBackup(before.content).trades.length, 8);
+
+    phone.backup.pause();
+    phone.save(replacement);
+    const reopened = device(local, cloud);
+    assert.equal(reopened.backup.view().phase, 'paused');
+    assert.equal(await reopened.backup.flush(), false);
+    assert.equal(await reopened.backup.replaceRemote(), false);
+    assert.deepEqual(await cloud.read('a', Cloud.folder), before);
+    assert.equal(await reopened.backup.restore(), true);
+    assert.deepEqual(reopened.ledger(), original);
+    assert.equal(reopened.backup.view().phase, 'saved');
+
+    // 即使暫停狀態已解除，空白或未編輯的示範交易仍不得覆寫。
+    reopened.save(replacement);
+    assert.equal(await reopened.backup.flush(), false);
+    assert.equal(reopened.backup.view().phase, 'protected');
+    assert.equal(await reopened.backup.replaceRemote(), false);
+    assert.deepEqual(await cloud.read('a', Cloud.folder), before);
+
+    reopened.backup.pause();
+    const edited = { ...replacement, trades: [...replacement.trades, buy] };
+    reopened.save(edited);
+    assert.equal(await reopened.backup.transactionSaved(), true);
+    assert.deepEqual(Transfer.restoreBackup((await cloud.read('a', Cloud.folder)).content), edited);
+  }
 });
 
 test('配股發放日可賣出入帳股數，後續重算不重複扣庫存', () => {

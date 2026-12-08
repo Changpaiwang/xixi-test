@@ -133,7 +133,7 @@
 
   // 真的 Google 雲端只在 Android release 版啟用；網頁測試站與 debug 版（QA 用）使用假雲端
   const REAL_CLOUD = !!(window.XixiNative && window.XixiNative.realCloud && window.XixiNative.cloudCall && window.XixiNative.realCloud());
-  const APP_VERSION = '0.2.10';
+  const APP_VERSION = '0.2.11';
   (function appBanner() {
     var b = document.getElementById('demoBanner');
     if (b && window.XixiNative) b.hidden = true; // App 內不顯示「存於瀏覽器」的網頁版提示
@@ -141,6 +141,7 @@
   const backup = CloudBackup.create({
     drive: REAL_CLOUD ? NativeDrive.create(window.XixiNative) : CloudBackup.fakeDrive(localStorage, () => navigator.onLine),
     realCloud: REAL_CLOUD,
+    demoTrades: DEMO.trades,
     storage: localStorage,
     snapshot: () => {
       if (readLedger() !== stored) throw new Error('stale local ledger');
@@ -171,6 +172,8 @@
       offline: '備份待補傳，網路恢復後會重試',
       failed: '備份操作失敗，請在設定中重試',
       restore: '雲端已有備份，請在設定選擇還原或以本機覆寫',
+      paused: '自動備份已暫停，雲端備份保留。新增或修改交易，或從雲端還原後會恢復備份。',
+      protected: '雲端備份已保留，空白或示範帳本不會覆寫。可在設定從雲端還原。',
       'no-backup': '找不到可還原的備份',
       saved: '自動備份已開啟'
     }[info.phase];
@@ -463,7 +466,7 @@
     }
   }
 
-  function confirmTransfer(title, description, action, next, success) {
+  function confirmTransfer(title, description, action, next, success, pauseBackup = false) {
     const dialog = $('transferDialog');
     $('transferTitle').textContent = title;
     $('transferDescription').textContent = description;
@@ -475,7 +478,8 @@
           transferMessage('其他分頁已更新資料。請重新整理後再操作。');
           return;
         }
-        save(next);
+        if (pauseBackup) backup.pause();
+        save(next, !pauseBackup);
       } catch {
         transferMessage('無法寫入本機儲存空間，原有資料已保留。');
         return;
@@ -545,8 +549,8 @@
     };
     $('backupIn').onclick = () => pickFile('backup', '.json,application/json');
     $('csvIn').onclick = () => pickFile('csv', '.csv,text/csv');
-    $('clearData').onclick = () => confirmTransfer('清空本機資料', '將刪除本機所有交易、券商帳戶、配息公告、股息更正與設定。請先匯出備份。', '確認清空', Transfer.blankState(), '已清空本機資料。');
-    $('reset').onclick = () => confirmTransfer('重設為示範資料', '將以合成示範資料取代本機所有紀錄與設定。請先匯出備份。', '確認重設', fresh(), '已重設為示範資料。');
+    $('clearData').onclick = () => confirmTransfer('清空本機資料', '將刪除本機所有交易、券商帳戶、配息公告、股息更正與設定。請先匯出備份。雲端備份會保留，自動備份將暫停。', '確認清空', Transfer.blankState(), '已清空本機資料。', true);
+    $('reset').onclick = () => confirmTransfer('重設為示範資料', '將以合成示範資料取代本機所有紀錄與設定。請先匯出備份。雲端備份會保留，自動備份將暫停。', '確認重設', fresh(), '已重設為示範資料。', true);
   }
 
   // ---------- 確認畫面 ----------
@@ -670,8 +674,10 @@
       const trades = updatePreview();
       if (!trades) return;
       submitted = true;
-      try { save({ ...state, trades }); }
+      const transactionChanged = !original || JSON.stringify(d) !== initial;
+      try { save({ ...state, trades }, !transactionChanged); }
       catch { submitted = false; return toast('無法儲存，請重新整理後再試。'); }
+      if (transactionChanged) void backup.transactionSaved();
       if (!original) { try { localStorage.setItem(LAST_ACCT, d.accountId); } catch (e) { /* 只是偏好 */ } }
       closeSheet();
       render();

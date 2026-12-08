@@ -44,9 +44,12 @@
     };
   }
 
-  function create({ drive, storage, snapshot, validate, replace, changed, realCloud = false }) {
+  function create({ drive, storage, snapshot, validate, replace, changed, demoTrades = [], realCloud = false }) {
     // 模擬登入的紀錄只能由測試版讀取。正式版使用獨立的登入狀態，帳本維持原位。
     const key = realCloud ? 'sxj-google-backup-session-v1' : 'sxj-backup-session-v1';
+    const pauseKey = key + '-paused';
+    const isPaused = () => storage.getItem(pauseKey) === '1';
+    const resume = () => storage.removeItem(pauseKey);
     let session = JSON.parse(storage.getItem(key) || 'null');
     let busy = false, rerun = false;
     let phase = session ? 'waiting' : 'signed-out';
@@ -59,7 +62,7 @@
     }
 
     function view() {
-      return { phase, busy, account: session?.account, at: session?.at, error: lastError };
+      return { phase: session && isPaused() ? 'paused' : phase, busy, account: session?.account, at: session?.at, error: lastError };
     }
 
     function status(next) {
@@ -100,10 +103,11 @@
     }
 
     async function upload(allowReplace = false) {
-      if (!session) return;
+      if (!session || isPaused()) return false;
       const local = snapshot();
       const digest = await version(local);
       const remote = await drive.read(session.account.id, folder);
+      if (isPaused()) return false;
       const revision = remote?.revision || null;
       if (revision !== session.revision && !allowReplace) {
         status('restore');
@@ -113,6 +117,17 @@
         status('saved');
         return true;
       }
+      if (remote) {
+        const trades = validate(local.content).trades;
+        const emptyOrDemo = trades.every(trade => demoTrades.some(sample =>
+          ['id', 'code', 'side', 'date', 'shares', 'price', 'fee', 'tax'].every(key => trade[key] === sample[key]) &&
+          (trade.accountId || 'default') === (sample.accountId || 'default') &&
+          (trade.kind || 'spot') === (sample.kind || 'spot')));
+        if (emptyOrDemo && validate(remote.content).trades.length > 0) {
+          status('protected');
+          return false;
+        }
+      }
       const result = await drive.write(session.account.id, folder, local, revision);
       saveSession({ ...session, revision: result.revision, at: result.at, digest });
       status('saved');
@@ -120,7 +135,7 @@
     }
 
     function flush() {
-      if (!session) return Promise.resolve(false);
+      if (!session || isPaused()) return Promise.resolve(false);
       if (busy) {
         rerun = true;
         return Promise.resolve(false);
@@ -131,6 +146,11 @@
     return {
       view,
       flush,
+      pause: () => storage.setItem(pauseKey, '1'),
+      transactionSaved: () => {
+        if (isPaused()) resume();
+        return flush();
+      },
       signIn: id => run(async () => {
         if (session) return false;
         const account = await drive.connect(id);
@@ -162,6 +182,7 @@
         }
         replace(next);
         saveSession({ ...session, revision: remote.revision, at: remote.at, digest });
+        resume();
         status('saved');
         return true;
       }),
