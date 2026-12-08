@@ -163,12 +163,90 @@ test('清空與重設後保留雲端 8 筆原交易，重開仍暫停且可完�
     assert.equal(await reopened.backup.replaceRemote(), false);
     assert.deepEqual(await cloud.read('a', Cloud.folder), before);
 
-    reopened.backup.pause();
-    const edited = { ...replacement, trades: [...replacement.trades, buy] };
-    reopened.save(edited);
-    assert.equal(await reopened.backup.transactionSaved(), true);
-    assert.deepEqual(Transfer.restoreBackup((await cloud.read('a', Cloud.folder)).content), edited);
   }
+});
+
+test('清空或重設後新增交易須先確認，覆寫後仍可救回完整的 8 筆原帳本', async () => {
+  const original = {
+    ...Transfer.blankState(),
+    trades: [...demo.trades, buy, sale],
+    announcements: demo.announcements,
+    settings: { ...Core.DEFAULT_SETTINGS, feeDiscount: 0.6 },
+    testDate: today
+  };
+  for (const trades of [[], demo.trades]) {
+    const local = storage();
+    const cloud = Cloud.fakeDrive(storage(), () => true);
+    const phone = device(local, cloud);
+    phone.save(original);
+    await phone.backup.signIn('a');
+    const before = await cloud.read('a', Cloud.folder);
+
+    const enterNewTrade = async phone => {
+      phone.backup.pause();
+      phone.save({ ...Transfer.blankState(), trades });
+      const edited = { ...phone.ledger(), trades: [...trades, { ...buy, id: 'new' }] };
+      phone.save(edited);
+      assert.equal(await phone.backup.transactionSaved(), false);
+      assert.equal(phone.backup.view().phase, 'review');
+      assert.equal(phone.backup.view().review.localCount, trades.length + 1);
+      assert.equal(phone.backup.view().review.remoteCount, 8);
+      assert.equal(await phone.backup.replaceRemote({ revision: before.revision }), false);
+      assert.deepEqual(await cloud.read('a', Cloud.folder), before);
+      return edited;
+    };
+
+    await enterNewTrade(phone);
+    const reopened = device(local, cloud);
+    assert.equal(await reopened.backup.flush(), false);
+    assert.deepEqual(await cloud.read('a', Cloud.folder), before);
+    assert.equal(await reopened.backup.restore(reopened.backup.view().review.revision), true);
+    assert.deepEqual(reopened.ledger(), original);
+
+    const edited = await enterNewTrade(reopened);
+    assert.equal(await reopened.backup.replaceRemote(reopened.backup.view().review), true);
+    const written = await cloud.read('a', Cloud.folder);
+    assert.deepEqual(Transfer.restoreBackup(written.content), edited);
+    assert.equal(written.previous.revision, before.revision);
+    assert.equal(written.previous.content, before.content);
+    assert.equal(written.previous.previous, undefined);
+
+    const next = device(local, cloud);
+    const newer = { ...edited, testDate: '2026-12-05' };
+    next.save(newer);
+    await next.backup.flush();
+    const newest = await cloud.read('a', Cloud.folder);
+    assert.equal(newest.previous.content, before.content);
+
+    assert.equal(await next.backup.restore(newest.revision, before.revision), true);
+    assert.deepEqual(next.ledger(), original);
+    assert.equal(await next.backup.flush(), true);
+    assert.deepEqual(await cloud.read('a', Cloud.folder), newest);
+  }
+});
+
+test('本機少於雲端一半時需確認，其他裝置更新後舊的同意不得生效', async () => {
+  const cloud = Cloud.fakeDrive(storage(), () => true);
+  const phone = device(storage(), cloud);
+  const full = { ...Transfer.blankState(), trades: [...demo.trades, buy, sale] };
+  phone.save(full);
+  await phone.backup.signIn('a');
+  const before = await cloud.read('a', Cloud.folder);
+  phone.save({ ...full, trades: [buy] });
+  assert.equal(await phone.backup.flush(), false);
+  const choice = phone.backup.view().review;
+  assert.equal(choice.remoteCount, 8);
+  assert.equal(choice.localCount, 1);
+
+  const other = device(storage(), cloud);
+  await other.backup.signIn('a');
+  await other.backup.restore();
+  other.save({ ...full, trades: [...full.trades, { ...buy, id: 'other' }] });
+  await other.backup.transactionSaved();
+  const updated = await cloud.read('a', Cloud.folder);
+  assert.notEqual(updated.revision, before.revision);
+  assert.equal(await phone.backup.replaceRemote(choice), false);
+  assert.deepEqual(await cloud.read('a', Cloud.folder), updated);
 });
 
 test('配股發放日可賣出入帳股數，後續重算不重複扣庫存', () => {

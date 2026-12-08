@@ -49,11 +49,13 @@
     const key = realCloud ? 'sxj-google-backup-session-v1' : 'sxj-backup-session-v1';
     const pauseKey = key + '-paused';
     const isPaused = () => storage.getItem(pauseKey) === '1';
+    const needsReview = () => storage.getItem(pauseKey) === 'review';
     const resume = () => storage.removeItem(pauseKey);
     let session = JSON.parse(storage.getItem(key) || 'null');
     let busy = false, rerun = false;
     let phase = session ? 'waiting' : 'signed-out';
     let lastError = '';
+    let review = null, remoteRevision = null, history = null;
 
     function saveSession(next) {
       if (next) storage.setItem(key, JSON.stringify(next));
@@ -62,7 +64,10 @@
     }
 
     function view() {
-      return { phase: session && isPaused() ? 'paused' : phase, busy, account: session?.account, at: session?.at, error: lastError };
+      return {
+        phase: session && isPaused() ? 'paused' : phase, busy, account: session?.account,
+        at: session?.at, error: lastError, review, remoteRevision, history
+      };
     }
 
     function status(next) {
@@ -102,34 +107,70 @@
       }
     }
 
-    async function upload(allowReplace = false) {
+    function showRemote(remote) {
+      remoteRevision = remote?.revision || null;
+      history = remote?.previous?.content
+        ? { revision: remote.previous.revision, at: remote.previous.at } : null;
+    }
+
+    function previousVersion(remote, explicit) {
+      if (!remote) return null;
+      // Keep the backup displaced by an explicit overwrite through later automatic uploads.
+      if (!explicit && remote.previous?.pinned) return remote.previous;
+      const { content, received, revision, at } = remote;
+      return { content, received, revision, at, pinned: explicit };
+    }
+
+    async function upload(confirmed = null) {
       if (!session || isPaused()) return false;
       const local = snapshot();
+      const reviewing = needsReview();
       const digest = await version(local);
       const remote = await drive.read(session.account.id, folder);
-      if (isPaused()) return false;
-      const revision = remote?.revision || null;
-      if (revision !== session.revision && !allowReplace) {
+      if (isPaused() || snapshot().content !== local.content) return false;
+      showRemote(remote);
+      review = null;
+      const replacing = confirmed && confirmed.revision === remoteRevision &&
+        (!confirmed.digest || confirmed.digest === digest);
+      if (confirmed && !replacing) {
         status('restore');
+        rerun = true;
         return false;
-      }
-      if (!allowReplace && digest === session.digest) {
-        status('saved');
-        return true;
       }
       if (remote) {
         const trades = validate(local.content).trades;
+        const remoteCount = validate(remote.content).trades.length;
         const emptyOrDemo = trades.every(trade => demoTrades.some(sample =>
           ['id', 'code', 'side', 'date', 'shares', 'price', 'fee', 'tax'].every(key => trade[key] === sample[key]) &&
           (trade.accountId || 'default') === (sample.accountId || 'default') &&
           (trade.kind || 'spot') === (sample.kind || 'spot')));
-        if (emptyOrDemo && validate(remote.content).trades.length > 0) {
-          status('protected');
+        if (!confirmed && !needsReview() && remoteRevision === session.revision && digest === session.digest) {
+          status('saved');
+          return true;
+        }
+        if (emptyOrDemo && remoteCount > 0) {
+          status(remoteRevision === session.revision ? 'protected' : 'restore');
           return false;
         }
+        if (remoteCount > 0 && (needsReview() || trades.length * 2 <= remoteCount)) {
+          review = { revision: remoteRevision, digest, localCount: trades.length, remoteCount };
+          if (!replacing || !confirmed.digest) {
+            status('review');
+            return false;
+          }
+        }
       }
-      const result = await drive.write(session.account.id, folder, local, revision);
+      if (!replacing && remoteRevision !== session.revision) {
+        status('restore');
+        return false;
+      }
+      const previous = previousVersion(remote, Boolean(replacing));
+      const payload = previous ? { ...local, previous } : local;
+      const result = await drive.write(session.account.id, folder, payload, remoteRevision);
       saveSession({ ...session, revision: result.revision, at: result.at, digest });
+      showRemote(result);
+      review = null;
+      if (reviewing && needsReview() && snapshot().content === local.content) resume();
       status('saved');
       return true;
     }
@@ -146,9 +187,12 @@
     return {
       view,
       flush,
-      pause: () => storage.setItem(pauseKey, '1'),
+      pause: () => {
+        storage.setItem(pauseKey, '1');
+        review = null;
+      },
       transactionSaved: () => {
-        if (isPaused()) resume();
+        if (isPaused()) storage.setItem(pauseKey, 'review');
         return flush();
       },
       signIn: id => run(async () => {
@@ -162,20 +206,30 @@
         // 清除本機前先隔離雲端工作。若寫入本機失敗，保留登入狀態。
         if (!keep) replace(null);
         saveSession(null);
+        review = null;
+        showRemote(null);
         if (drive.signOut) { try { await drive.signOut(); } catch { /* 本機已登出，Google 端清除失敗不影響 */ } }
         status('signed-out');
         return true;
       }),
-      restore: () => run(async () => {
+      restore: (expectedRevision, historicalRevision) => run(async () => {
         if (!session) return false;
         const start = snapshot().content;
         const remote = await drive.read(session.account.id, folder);
-        if (!remote) {
+        showRemote(remote);
+        const selected = historicalRevision ? remote?.previous : remote;
+        if (!selected) {
           status('no-backup');
           return false;
         }
-        const next = validate(remote.content);
-        const digest = await version(remote);
+        if ((expectedRevision && remote.revision !== expectedRevision) ||
+            (historicalRevision && selected.revision !== historicalRevision)) {
+          status('restore');
+          return false;
+        }
+        const next = validate(selected.content);
+        const digest = await version(historicalRevision
+          ? { ...selected, received: snapshot().received } : selected);
         if (snapshot().content !== start) {
           status('restore');
           return false;
@@ -183,10 +237,11 @@
         replace(next);
         saveSession({ ...session, revision: remote.revision, at: remote.at, digest });
         resume();
+        review = null;
         status('saved');
         return true;
       }),
-      replaceRemote: () => run(() => upload(true))
+      replaceRemote: confirmed => confirmed?.revision ? run(() => upload(confirmed)) : Promise.resolve(false)
     };
   }
 

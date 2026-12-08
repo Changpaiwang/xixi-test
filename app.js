@@ -133,7 +133,8 @@
 
   // 真的 Google 雲端只在 Android release 版啟用；網頁測試站與 debug 版（QA 用）使用假雲端
   const REAL_CLOUD = !!(window.XixiNative && window.XixiNative.realCloud && window.XixiNative.cloudCall && window.XixiNative.realCloud());
-  const APP_VERSION = '0.2.11';
+  const APP_VERSION = '0.2.12';
+  let openedCloudReview = '';
   (function appBanner() {
     var b = document.getElementById('demoBanner');
     if (b && window.XixiNative) b.hidden = true; // App 內不顯示「存於瀏覽器」的網頁版提示
@@ -172,7 +173,8 @@
       offline: '備份待補傳，網路恢復後會重試',
       failed: '備份操作失敗，請在設定中重試',
       restore: '雲端已有備份，請在設定選擇還原或以本機覆寫',
-      paused: '自動備份已暫停，雲端備份保留。新增或修改交易，或從雲端還原後會恢復備份。',
+      paused: '自動備份已暫停，雲端備份會保留。新增或修改交易後，會先確認要保留哪份帳本。',
+      review: '已暫停自動備份，請選擇要保留的帳本。',
       protected: '雲端備份已保留，空白或示範帳本不會覆寫。可在設定從雲端還原。',
       'no-backup': '找不到可還原的備份',
       saved: '自動備份已開啟'
@@ -180,6 +182,17 @@
     status.textContent = (stamp ? '上次備份：' + stamp + '・' : '') + message;
     status.classList.toggle('backup-error', ['offline', 'failed'].includes(info.phase));
     document.querySelectorAll('[data-cloud-action]').forEach(button => { button.disabled = info.busy; });
+    if ($('cloudResolve')) $('cloudResolve').hidden = info.phase !== 'review';
+    if ($('cloudPrevious')) $('cloudPrevious').hidden = !info.history;
+    if (info.review && info.phase === 'review' && !info.busy) {
+      const key = info.review.revision + ':' + info.review.digest;
+      if (key !== openedCloudReview && !$('cloudDialog').open && !$('transferDialog').open && !$('sheet').classList.contains('show')) {
+        openedCloudReview = key;
+        showCloudReview(info.review);
+      }
+    } else if (!info.review && !info.busy) {
+      openedCloudReview = '';
+    }
     if ($('cloudReplace')) $('cloudReplace').hidden = info.phase !== 'restore';
     if ($('cloudRetry')) $('cloudRetry').hidden = !['offline', 'failed'].includes(info.phase);
   }
@@ -196,15 +209,17 @@
         (onHome ? '<button class="btn sec" data-cloud-action id="cloudSettings">管理備份</button>' :
           '<div class="grid">' + button('cloudRestore', '從雲端還原') + button('cloudLogout', '登出') +
           button('cloudSwitch', '切換帳號') + button('cloudRetry', '重試備份', true) +
-          button('cloudReplace', '以本機覆寫雲端', true) + '</div>')) + '</section>';
+          button('cloudReplace', '以本機覆寫雲端', true) + button('cloudResolve', '選擇要保留的帳本', true) +
+          button('cloudPrevious', '還原上一次的備份', true) + '</div>')) + '</section>';
   }
 
-  function chooseDialog(title, message, actions) {
+  function chooseDialog(title, message, actions, recommendFirst = false) {
     const dialog = $('cloudDialog');
     $('cloudTitle').textContent = title;
     $('cloudDescription').textContent = message;
     const choices = $('cloudChoices');
     choices.replaceChildren();
+    choices.classList.toggle('one-column', recommendFirst);
     Object.entries(actions).forEach(([label, action]) => {
       const button = document.createElement('button');
       button.type = 'button';
@@ -216,9 +231,21 @@
         catch { toast('無法完成，請重新整理後再試。'); }
         render();
       };
+      if (recommendFirst && !choices.children.length) button.className = 'btn';
       choices.append(button);
     });
     dialog.showModal();
+    if (recommendFirst) choices.firstElementChild.focus();
+  }
+
+  function showCloudReview(review) {
+    if (!review) return;
+    chooseDialog('要保留哪份帳本？',
+      '雲端有 ' + review.remoteCount + ' 筆，這台裝置有 ' + review.localCount +
+      ' 筆。還原會取代本機紀錄，覆寫雲端則會保留原備份為上一份。', {
+        '從雲端還原原帳本（建議）': () => backup.restore(review.revision),
+        '用目前手機資料取代雲端': () => backup.replaceRemote(review)
+      }, true);
   }
 
   function pickCloudAccount(exclude) {
@@ -252,8 +279,20 @@
     if ($('cloudRetry')) $('cloudRetry').onclick = () => void backup.flush();
     if ($('cloudRestore')) $('cloudRestore').onclick = () => chooseDialog('從雲端還原',
       '此帳號的雲端備份會取代本機交易、配息與設定。', { '確認還原': () => backup.restore() });
-    if ($('cloudReplace')) $('cloudReplace').onclick = () => chooseDialog('覆寫雲端備份',
-      '這台裝置的資料會取代此帳號上一份雲端備份。', { '確認覆寫': () => backup.replaceRemote() });
+    if ($('cloudResolve')) $('cloudResolve').onclick = () => showCloudReview(backup.view().review);
+    if ($('cloudReplace')) $('cloudReplace').onclick = () => {
+      const revision = backup.view().remoteRevision;
+      chooseDialog('覆寫雲端備份', '這台裝置的資料會取代目前的雲端備份，原備份會保留為上一份。',
+        { '確認覆寫': () => backup.replaceRemote({ revision }) });
+    };
+    if ($('cloudPrevious')) $('cloudPrevious').onclick = () => {
+      const info = backup.view();
+      if (!info.history) return;
+      const date = new Date(info.history.at).toLocaleString('zh-TW');
+      chooseDialog('還原上一次的備份',
+        '還原 ' + date + ' 的交易、配息與設定，會取代這台裝置的紀錄。',
+        { '確認還原上一份': () => backup.restore(info.remoteRevision, info.history.revision) });
+    };
     if ($('privacyOpen')) $('privacyOpen').onclick = openPrivacy;
     if ($('contactUs')) $('contactUs').onclick = () => { window.location.href = contactHref(); };
     updateBackupStatus();
@@ -690,7 +729,7 @@
   }
   var confirmDirty = null, dvBack = null;
   function closeSheet() { confirmDirty = null; dvBack = null; $('sheet').classList.remove('show'); }
-  $('sheet').onclick = function (e) { if (e.target.id === 'sheet') closeSheet(); };
+  $('sheet').onclick = function (e) { if (e.target.id === 'sheet') { closeSheet(); updateBackupStatus(); } };
 
   function heard(text) { openConfirm(Core.parseSentence(text, STOCKS, today())); }
 
