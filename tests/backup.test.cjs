@@ -217,12 +217,54 @@ test('清空或重設後新增交易須先確認，覆寫後仍可救回完整�
     await next.backup.flush();
     const newest = await cloud.read('a', Cloud.folder);
     assert.equal(newest.previous.content, before.content);
+    assert.deepEqual(newest.received, before.received);
 
     assert.equal(await next.backup.restore(newest.revision, before.revision), true);
     assert.deepEqual(next.ledger(), original);
+    const promoted = await cloud.read('a', Cloud.folder);
+    assert.equal(promoted.content, before.content);
+    assert.equal(promoted.previous.content, newest.content);
     assert.equal(await next.backup.flush(), true);
-    assert.deepEqual(await cloud.read('a', Cloud.folder), newest);
+    assert.deepEqual(await cloud.read('a', Cloud.folder), promoted);
+
+    const afterReload = device(local, cloud);
+    afterReload.backup.pause();
+    afterReload.save(edited);
+    assert.equal(await afterReload.backup.transactionSaved(), false);
+    assert.equal(afterReload.backup.view().review.remoteCount, 8);
+    assert.equal(await afterReload.backup.replaceRemote(afterReload.backup.view().review), true);
+    const overwrittenAgain = await cloud.read('a', Cloud.folder);
+    assert.equal(overwrittenAgain.previous.content, before.content);
+    assert.equal(await afterReload.backup.restore(overwrittenAgain.revision, overwrittenAgain.previous.revision), true);
+    assert.deepEqual(afterReload.ledger(), original);
   }
+});
+
+test('還原歷史時若雲端寫入失敗，雲端兩份備份和本機帳本均保留', async () => {
+  const cloud = Cloud.fakeDrive(storage(), () => true);
+  let failWrite = false;
+  const drive = {
+    ...cloud,
+    async write(...args) {
+      if (failWrite) throw Object.assign(new Error('offline'), { code: 'offline' });
+      return cloud.write(...args);
+    }
+  };
+  const phone = device(storage(), drive);
+  const original = { ...Transfer.blankState(), trades: [buy, sale] };
+  phone.save(original);
+  await phone.backup.signIn('a');
+  phone.backup.pause();
+  const local = { ...original, trades: [{ ...buy, id: 'new' }] };
+  phone.save(local);
+  await phone.backup.transactionSaved();
+  await phone.backup.replaceRemote(phone.backup.view().review);
+  const before = await cloud.read('a', Cloud.folder);
+  failWrite = true;
+  assert.equal(await phone.backup.restore(before.revision, before.previous.revision), false);
+  assert.equal(phone.backup.view().phase, 'offline');
+  assert.deepEqual(await cloud.read('a', Cloud.folder), before);
+  assert.deepEqual(phone.ledger(), local);
 });
 
 test('本機少於雲端一半時需確認，其他裝置更新後舊的同意不得生效', async () => {

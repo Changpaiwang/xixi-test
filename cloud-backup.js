@@ -228,14 +228,25 @@
           return false;
         }
         const next = validate(selected.content);
-        const digest = await version(historicalRevision
-          ? { ...selected, received: snapshot().received } : selected);
+        const digest = await version(selected);
         if (snapshot().content !== start) {
           status('restore');
           return false;
         }
+        let current = remote;
+        if (historicalRevision) {
+          // Promote the restored backup and preserve the displaced one in the same write.
+          const { content, received } = selected;
+          current = await drive.write(session.account.id, folder,
+            { content, received, previous: previousVersion(remote, true) }, remote.revision);
+          showRemote(current);
+          if (snapshot().content !== start) {
+            status('restore');
+            return false;
+          }
+        }
         replace(next);
-        saveSession({ ...session, revision: remote.revision, at: remote.at, digest });
+        saveSession({ ...session, revision: current.revision, at: current.at, digest });
         resume();
         review = null;
         status('saved');

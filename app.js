@@ -290,7 +290,7 @@
       if (!info.history) return;
       const date = new Date(info.history.at).toLocaleString('zh-TW');
       chooseDialog('還原上一次的備份',
-        '還原 ' + date + ' 的交易、配息與設定，會取代這台裝置的紀錄。',
+        '還原 ' + date + ' 的交易、配息與設定，會取代這台裝置和目前的雲端備份。目前的雲端備份會保留為上一份。',
         { '確認還原上一份': () => backup.restore(info.remoteRevision, info.history.revision) });
     };
     if ($('privacyOpen')) $('privacyOpen').onclick = openPrivacy;
