@@ -13,7 +13,7 @@ val fakeCloudDebug: Boolean = providers.gradleProperty("fakeCloud").orNull != "f
 android {
     namespace = "com.hoda.xixi"; compileSdk = 36
     defaultConfig {
-        applicationId = "com.hoda.xixi"; minSdk = 26; targetSdk = 36; versionCode = 6; versionName = "0.2.9"
+        applicationId = "com.hoda.xixi"; minSdk = 26; targetSdk = 36; versionCode = 7; versionName = "0.2.10"
     }
     signingConfigs {
         create("release") {

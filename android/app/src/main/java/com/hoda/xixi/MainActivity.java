@@ -25,7 +25,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
+import android.widget.FrameLayout;
 
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
@@ -64,7 +68,18 @@ public class MainActivity extends Activity {
         ledger = new AtomicFile(new File(getNoBackupFilesDir(), "ledger.json"));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         web = new WebView(this);
-        setContentView(web);
+        FrameLayout content = new FrameLayout(this);
+        content.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(content);
+        // Keep the web view below the status bar and clear of display cutouts.
+        // Preserve the existing bottom inset behavior for the keyboard.
+        ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsetsCompat.Type.statusBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right, 0);
+            return insets;
+        });
         final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
                 .setDomain(HOST)
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
@@ -156,9 +171,13 @@ public class MainActivity extends Activity {
         c.setConnectTimeout(15000);
         c.setReadTimeout(40000);
         c.setRequestProperty("Accept", "application/json");
-        c.setRequestProperty("User-Agent", "Xixi/0.2.6 (+support@hodagroup.tw)");
+        c.setRequestProperty("User-Agent", "Xixi/" + BuildConfig.VERSION_NAME + " (+support@hodagroup.tw)");
         try {
-            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            // Log only the public market URL and fixed app metadata, never ledger data.
+            Log.i("XixiQuotes", "GET " + address + " User-Agent: " + c.getRequestProperty("User-Agent"));
+            int status = c.getResponseCode();
+            Log.i("XixiQuotes", c.getURL().getHost() + " HTTP " + status);
+            if (status != HttpURLConnection.HTTP_OK) throw new IOException("HTTP " + status);
             JSONObject prices = new JSONObject();
             String date = "";
             try (InputStream in = c.getInputStream(); JsonReader r = new JsonReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
@@ -182,6 +201,7 @@ public class MainActivity extends Activity {
                 r.endArray();
             }
             if (prices.length() == 0 || date.isEmpty()) throw new IOException("empty");
+            Log.i("XixiQuotes", c.getURL().getHost() + " date=" + date + " count=" + prices.length());
             return new JSONObject().put("date", date).put("p", prices);
         } finally {
             c.disconnect();
