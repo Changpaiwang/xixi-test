@@ -193,3 +193,23 @@ test('v0.2.8：CSV「手動」欄只鎖有標記的手續費與稅（QA 的 C、
   const nine = '日期,代號,買/賣,股數,價格,手續費,稅,帳戶,類別\r\n2026-01-05,2330,買,1000,100,142,0,預設帳戶,現股\r\n';
   assert.deepEqual(Transfer.parseTrades(nine, target, today, STOCKS).errors, []);
 });
+
+test('調整折數只影響新交易，既有損益、部分賣出與自訂手續費保留', () => {
+  const state = base();
+  state.trades = [
+    t('buy', '2026-01-05', 'buy', 1000, 100),
+    t('sell', '2026-01-06', 'sell', 1500, 120),
+    t('manual', '2026-01-07', 'buy', 1000, 100, { fee: 30 })
+  ];
+  const before = Core.annualReport(state, today, 2026);
+  const changed = Core.withFeeDiscount(state, 0.6);
+  assert.deepEqual(Core.annualReport(changed, today, 2026), before);
+  assert.equal(state.trades[0].feeDiscount, undefined);
+  assert.equal(Core.tradeCosts(changed.trades[2], 1000, changed.settings).fee, 30);
+  const newTrade = t('new', '2026-01-08', 'buy', 1000, 100);
+  assert.equal(Core.tradeCosts(newTrade, 1000, changed.settings).fee, 85);
+  const changedAgain = Core.withFeeDiscount({ ...changed, trades: changed.trades.concat(newTrade) }, 0.2);
+  assert.deepEqual(changedAgain.trades.map(trade => trade.feeDiscount), [1, 1, 1, 0.6]);
+  assert.equal(Core.tradeCosts(newTrade, 1000, changedAgain.settings).fee, 28);
+  assert.deepEqual(Transfer.restoreBackup(Transfer.exportBackup(changedAgain)), changedAgain);
+});

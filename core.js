@@ -161,8 +161,21 @@
     return { amount: amount, fee: fee, tax: tax, net: net };
   }
 
+  function withFeeDiscount(state, feeDiscount) {
+    const previousDiscount = state.settings.feeDiscount;
+    if (feeDiscount === previousDiscount) return state;
+    return {
+      ...state,
+      trades: state.trades.map(trade => Number.isFinite(trade.feeDiscount) && trade.feeDiscount >= 0 ? trade : { ...trade, feeDiscount: previousDiscount }),
+      settings: { ...state.settings, feeDiscount }
+    };
+  }
+
   function tradeCosts(trade, shares, settings) {
-    var cost = calcCosts(trade.side, trade.code, shares, trade.price, settings, trade.kind === 'intraday' ? 'intraday' : 'spot');
+    const rates = Number.isFinite(trade.feeDiscount) && trade.feeDiscount >= 0
+      ? { ...(settings || DEFAULT_SETTINGS), feeDiscount: trade.feeDiscount }
+      : settings;
+    var cost = calcCosts(trade.side, trade.code, shares, trade.price, rates, trade.kind === 'intraday' ? 'intraday' : 'spot');
     if (shares === trade.shares) {
       if (Number.isFinite(trade.fee) && trade.fee >= 0) cost.fee = trade.fee;
       if (Number.isFinite(trade.tax) && trade.tax >= 0) cost.tax = trade.tax;
@@ -379,7 +392,7 @@
     return h ? h.shares : 0;
   }
 
-  var api = { DEFAULT_SETTINGS: DEFAULT_SETTINGS, parseSentence: parseSentence, calcCosts: calcCosts, tradeCosts: tradeCosts, cnToArabic: cnToArabic,
+  var api = { DEFAULT_SETTINGS: DEFAULT_SETTINGS, parseSentence: parseSentence, calcCosts: calcCosts, tradeCosts: tradeCosts, withFeeDiscount: withFeeDiscount, cnToArabic: cnToArabic,
     accounts, accountOf, kindOf, dividendKey, annualReport, sharesBefore: sharesBefore, validAnn: validAnn, holdingOn: holdingOn, dividendFor: dividendFor, allDividends: allDividends, portfolio: portfolio, addDays: addDays, ymd: ymd };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

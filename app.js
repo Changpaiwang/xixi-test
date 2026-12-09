@@ -423,9 +423,14 @@
 
   function settings() {
     var s = state.settings;
-    var f = function (k, label, step) { return '<label>' + label + '</label><input type="number" step="' + step + '" data-set="' + k + '" value="' + s[k] + '">'; };
+    var f = function (k, label, step, hint = '') {
+      const description = hint ? ' aria-describedby="' + k + 'Hint"' : '';
+      return '<label for="' + k + '">' + label + '</label><input id="' + k + '" type="number" step="' + step +
+        '" data-set="' + k + '" value="' + s[k] + '"' + description + '>' +
+        (hint ? '<div class="k setting-hint" id="' + k + 'Hint">' + hint + '</div>' : '');
+    };
     return backupCard(false) + accountSettings() + transferSettings() + '<div class="card set"><h3>費率（可依券商與法規調整）</h3><div class="f">' +
-      f('feeDiscount', '手續費折數（6 折填 0.6）', '0.01') + f('minFee', '整股最低手續費（元）', '1') + f('minFeeOdd', '零股最低手續費（元）', '1') + f('feeRate', '手續費率', '0.000001') +
+      f('feeDiscount', '手續費折數（6 折填 0.6）', '0.01', '只影響之後新增的交易') + f('minFee', '整股最低手續費（元）', '1') + f('minFeeOdd', '零股最低手續費（元）', '1') + f('feeRate', '手續費率', '0.000001') +
       f('taxStock', '股票證交稅', '0.0001') + f('dayTradeTaxFactor', '當沖證交稅折數（現行減半填 0.5，沒優惠填 1）', '0.01') + f('taxEtf', 'ETF 證交稅', '0.0001') + f('taxBondEtf', '債券 ETF 證交稅', '0.0001') +
       f('nhiRate', '二代健保費率', '0.0001') + f('nhiThreshold', '健保扣費門檻（元）', '1') + f('wireFee', '股息匯費（元，同銀行可填 0）', '1') + '</div></div>' +
       '<div class="card"><h3>測試：模擬配息公告</h3><div class="f"><label>代號</label><input id="annCode" placeholder="輸入代號"><label>每股現金</label><input id="annCash" type="number" step="0.001" value="1.25">' +
@@ -659,6 +664,7 @@
       const valid = knownStock && validShares && validPrice && d.shares * d.price <= Number.MAX_SAFE_INTEGER &&
         Transfer.validDate(d.date) && !future;
       const trade = { id: d.id, date: d.date, side: d.side, code: d.code, shares: d.shares, price: d.price };
+      if (original?.feeDiscount !== undefined) trade.feeDiscount = original.feeDiscount;
       if (d.kind === 'intraday') trade.kind = 'intraday';
       if (d.accountId !== 'default') trade.accountId = d.accountId;
       if (original && ['side', 'code', 'shares', 'price', 'date'].every(key => original[key] === d[key]) &&
@@ -822,7 +828,18 @@
     document.querySelectorAll('#received [data-ann], #expected [data-ann]').forEach(function (el) { el.onclick = function () { openDiv(el.dataset.ann); }; });
     if ($('sayMic')) $('sayMic').onclick = function () { $('mic').onclick(); };
     document.querySelectorAll('[data-set]').forEach(function (el) {
-      el.onchange = function () { var n = Number(el.value); if (!isFinite(n) || n < 0) { el.value = state.settings[el.dataset.set]; return toast('請輸入 0 以上的數字'); } state.settings[el.dataset.set] = n; save(); toast('已更新'); };
+      el.onchange = function () {
+        const key = el.dataset.set;
+        const value = el.valueAsNumber;
+        if (!Number.isFinite(value) || value < 0) {
+          el.value = state.settings[key];
+          return toast('請輸入 0 以上的數字');
+        }
+        const next = key === 'feeDiscount' ? Core.withFeeDiscount(state, value) : { ...state, settings: { ...state.settings, [key]: value } };
+        try { if (next !== state) save(next); }
+        catch { el.value = state.settings[key]; return toast('無法儲存，請重新整理後再試。'); }
+        toast('已更新');
+      };
     });
     if ($('backupOut')) bindTransfers();
     document.querySelectorAll('[data-acct]').forEach(function (el) { el.onclick = function () { acctFilter = el.dataset.acct; render(); }; });

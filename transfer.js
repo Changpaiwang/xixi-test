@@ -55,7 +55,7 @@
     }
     verifyRows(state.trades, '交易', row => validDate(row.date) && ['buy', 'sell'].includes(row.side) &&
       money(row.shares) && row.shares > 0 && money(row.price) && row.price > 0 &&
-      money(row.shares * row.price) && optionalMoney(row, ['fee', 'tax']) &&
+      money(row.shares * row.price) && optionalMoney(row, ['fee', 'tax', 'feeDiscount']) &&
       (row.kind === undefined || ['spot', 'intraday'].includes(row.kind)) &&
       (row.accountId === undefined || row.accountId === 'default' || state.accounts.some(a => a.id === row.accountId)));
     verifyRows(state.announcements, '公告', row => validDate(row.exDate) && validDate(row.payDate) &&
