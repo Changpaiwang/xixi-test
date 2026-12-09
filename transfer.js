@@ -41,7 +41,7 @@
     }
     if (!Array.isArray(state.trades) || !Array.isArray(state.announcements) || !record(state.overrides) ||
         !record(state.settings) || !(state.testDate === '' || validDate(state.testDate))) {
-      throw new Error('備份缺少交易、公告、股息更正、費率或測試日期，或其格式有誤。');
+      throw new Error('備份缺少必要欄位，或欄位格式有誤。');
     }
     function verifyRows(rows, label, valid) {
       const ids = new Set();

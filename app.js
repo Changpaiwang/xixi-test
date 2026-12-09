@@ -1,7 +1,8 @@
-/* 畫面：首頁／持股／設定，語音或打字 → 確認畫面 → 入帳 */
+/* 畫面：首頁／持股／設定，文字輸入 → 確認畫面 → 入帳 */
 (function () {
   'use strict';
   var KEY = 'sxj-state-v1';
+  const demo = window.DEMO;
   const nativeLedger = window.XixiNative?.readLedger && window.XixiNative?.writeLedger ? window.XixiNative : null;
   function readLedger() {
     return nativeLedger?.readLedger() ?? localStorage.getItem(KEY);
@@ -15,7 +16,8 @@
   var nameOf = function (code) { return STOCKS[code] ? STOCKS[code][0] : code; };
 
   function fresh() {
-    return { ...Transfer.blankState(), trades: DEMO.trades.slice(), announcements: DEMO.announcements.slice() };
+    const blank = Transfer.blankState();
+    return demo ? { ...blank, trades: demo.trades.slice(), announcements: demo.announcements.slice() } : blank;
   }
   var state, stored;
   try { stored = readLedger(); state = JSON.parse(stored) || fresh(); } catch (e) { state = fresh(); }
@@ -60,7 +62,7 @@
     state = next;
     if (queue) void backup.flush();
   }
-  function today() { return state.testDate || Core.ymd(new Date()); }
+  function today() { return (demo && state.testDate) || Core.ymd(new Date()); }
   // ---------- 收盤價 ----------
   // 內建快照（stocks.js）＋ Android App 開啟時從證交所、櫃買中心公開資料更新；失敗就沿用上次的價格。
   var QKEY = 'sxj-quotes-v1', SNAPSHOT_DATES = { twse: '1151130', tpex: '1151201' }, QUOTE_TTL = 6 * 3600 * 1000;
@@ -86,7 +88,7 @@
   }
   function refreshQuotes(manual) {
     if (!window.XixiNative?.fetchQuotes) {
-      if (manual) toast('收盤價自動更新只在 Android App 內提供，網頁測試版沿用內建快照。');
+      if (manual) toast('收盤價自動更新只在 Android App 內提供，網頁版沿用內建快照。');
       return;
     }
     if (quoteBusy) return;
@@ -133,7 +135,7 @@
 
   // 真的 Google 雲端只在 Android release 版啟用；網頁測試站與 debug 版（QA 用）使用假雲端
   const REAL_CLOUD = !!(window.XixiNative && window.XixiNative.realCloud && window.XixiNative.cloudCall && window.XixiNative.realCloud());
-  const APP_VERSION = '0.2.12';
+  const APP_VERSION = '0.2.13';
   let openedCloudReview = '';
   (function appBanner() {
     var b = document.getElementById('demoBanner');
@@ -142,7 +144,7 @@
   const backup = CloudBackup.create({
     drive: REAL_CLOUD ? NativeDrive.create(window.XixiNative) : CloudBackup.fakeDrive(localStorage, () => navigator.onLine),
     realCloud: REAL_CLOUD,
-    demoTrades: DEMO.trades,
+    demoTrades: demo?.trades,
     storage: localStorage,
     snapshot: () => {
       if (readLedger() !== stored) throw new Error('stale local ledger');
@@ -301,12 +303,11 @@
   var tab = 'home', acctFilter = '', repYear = '';
   var accountName = function (id) { var a = Core.accounts(state).find(function (x) { return x.id === id; }); return a ? a.name : '預設帳戶'; };
   function render() {
-    $('today').textContent = (state.testDate ? '測試日 ' : '') + today();
+    $('today').textContent = today();
     if (acctFilter && !state.accounts.some(function (a) { return a.id === acctFilter; }) && acctFilter !== 'default') acctFilter = '';
     var pf = Core.portfolio(state, today(), prices(), tab === 'hold' ? acctFilter : '');
     $('view').innerHTML = tab === 'home' ? home(pf) : tab === 'hold' ? holdings(pf) : tab === 'rep' ? reportView() : settings();
     document.querySelectorAll('nav button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
-    $('mic').style.display = tab === 'hold' ? '' : 'none'; // 首頁用卡片內的大按鈕
     bind();
     bindBackup();
   }
@@ -330,8 +331,8 @@
     const paidShares = paid.reduce((sum, item) => sum + item.addShares, 0);
     const yearTrades = state.trades.filter(trade => trade.date.startsWith(year) && trade.date <= today());
     const buys = yearTrades.filter(trade => trade.side === 'buy').length;
-    return '<div class="card"><h3>說一句話記帳</h3><button class="btn full talk" id="sayMic">🎙 按一下說話</button>' +
-      '<div class="k" style="margin:8px 0 6px">例：「今天買〔代號〕兩張 22.5 元」。也可以打字：</div>' +
+    return '<div class="card"><h3>快速記帳</h3>' +
+      '<div class="k" style="margin:8px 0 6px">例：「今天買〔代號〕兩張 22.5 元」。</div>' +
       '<div class="say"><input id="sayText" placeholder="今天買〔代號〕兩張 22.5 元" enterkeyhint="done"><button class="btn sec" id="sayGo">記一筆</button></div></div>' +
       '<div class="card"><div class="grid"><div><div class="k">今年已領股息</div><div class="v up">' + fmt(s.yearDiv) + '</div></div>' +
       '<div><div class="k">預計還會進來</div><div class="v">' + fmt(expSum) + '</div></div></div>' +
@@ -433,10 +434,7 @@
       f('feeDiscount', '手續費折數（6 折填 0.6）', '0.01', '只影響之後新增的交易') + f('minFee', '整股最低手續費（元）', '1') + f('minFeeOdd', '零股最低手續費（元）', '1') + f('feeRate', '手續費率', '0.000001') +
       f('taxStock', '股票證交稅', '0.0001') + f('dayTradeTaxFactor', '當沖證交稅折數（現行減半填 0.5，沒優惠填 1）', '0.01') + f('taxEtf', 'ETF 證交稅', '0.0001') + f('taxBondEtf', '債券 ETF 證交稅', '0.0001') +
       f('nhiRate', '二代健保費率', '0.0001') + f('nhiThreshold', '健保扣費門檻（元）', '1') + f('wireFee', '股息匯費（元，同銀行可填 0）', '1') + '</div></div>' +
-      '<div class="card"><h3>測試：模擬配息公告</h3><div class="f"><label>代號</label><input id="annCode" placeholder="輸入代號"><label>每股現金</label><input id="annCash" type="number" step="0.001" value="1.25">' +
-      '<label>每股配股</label><input id="annStock" type="number" step="0.001" value="0"><label>除息日</label><input id="annEx" type="date" value="2026-12-16"><label>發放日</label><input id="annPay" type="date" value="2027-01-14"></div>' +
-      '<button class="btn full" id="annAdd">加入公告</button></div>' +
-      '<div class="card"><h3>測試：把「今天」設成</h3><div class="say"><input id="tDate" type="date" value="' + (state.testDate || '') + '"><button class="btn" id="tSet">設定</button><button class="btn sec" id="tClr">回到真實日期</button></div></div>' +
+      (demo ? demo.settings(state) : '') +
       supportCard() + legalCard();
   }
 
@@ -448,10 +446,10 @@
       p('<b>1. 性質。</b>本工具為個人交易記錄、股息整理與試算工具。顯示內容（含預估股息、稅費及含息報酬）僅依您輸入的資料與公開公告計算，供記帳與資訊參考，並非證券投資顧問服務，不提供投資建議，不推薦、排名任何有價證券，也不提供目標價或買賣訊號。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。年度報表為依您輸入的資料所做的整理，不是稅務申報文件，實際申報請以券商年度對帳單、扣繳憑單及稅務機關資料為準。本工具不保證資料與計算結果正確、完整或即時。') +
       p('<b>2. 資料來源與授權。</b>收盤價與股票代號、名稱取自：金融監督管理委員會證券期貨局 2026「個股日成交資訊」（臺灣證券交易所，https://data.gov.tw/dataset/11549）；金融監督管理委員會證券期貨局 2026「上櫃股票行情」（證券櫃檯買賣中心，https://data.gov.tw/dataset/11370）。此開放資料依政府資料開放授權條款（Open Government Data License）第 1 版進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license。收盤價以內建快照（上市資料日 115/11/30、上櫃資料日 115/12/01）為底，App 開啟時會連線上述機關的 OpenAPI 讀取最新收盤價；連線時不會傳送您的任何交易或個人資料；更新失敗時沿用上次價格。收盤價並非即時行情，可能延遲或有誤，畫面會標示資料日。') +
       p('<b>3. 與資料機關無關。</b>本工具為獨立第三方產品，與臺灣證券交易所、證券櫃檯買賣中心及資料提供機關無關，亦未獲其推薦、同意、許可或核准。') +
-      (REAL_CLOUD ? '' : p('<b>4. 內測版。</b>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。')) +
+      (demo ? p(demo.notice) : '') +
       p(REAL_CLOUD
-        ? '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容只存放在您的手機。若您選擇用 Google 登入，記帳資料會自動備份到您自己 Google 雲端硬碟中本 App 的專屬資料夾，由 Google 保管；我們沒有伺服器，看不到這些資料。清除 App 資料、解除安裝或更換手機會使手機上的資料遺失，請定期匯出完整備份並妥善保管檔案。語音輸入使用手機系統的語音辨識服務，錄音可能傳送至 Google 處理，本 App 不保存錄音。詳見隱私權政策。'
-        : '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容由本機處理。' + (document.getElementById('testSiteCloudDisclosure')?.content.textContent || '本測試版只處理合成資料。') + '資料存放在本機，清除資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。語音輸入使用手機系統的語音辨識服務，錄音可能傳送至 Google 處理，本 App 不保存錄音。') +
+        ? '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容只存放在您的手機。若您選擇用 Google 登入，記帳資料會自動備份到您自己 Google 雲端硬碟中本 App 的專屬資料夾，由 Google 保管；我們沒有伺服器，看不到這些資料。清除 App 資料、解除安裝或更換手機會使手機上的資料遺失，請定期匯出完整備份並妥善保管檔案。詳見隱私權政策。'
+        : '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容由本機處理。' + (demo?.cloudDisclosure || '') + '資料存放在本機，清除資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。') +
       p('<b>6. 責任範圍。</b>在法律允許的範圍內，因資料延遲、錯誤、中斷、備份失敗或遺失，或依本工具資訊所作的決定而造成的損失，禾大投資股份有限公司（下稱「我們」）對免費使用者不負賠償責任。若日後提供付費功能，付費使用者的賠償責任以其就損害發生當月實際支付的費用為上限。<b>本條不排除或限制：</b>我們因故意或重大過失所生的責任；人身傷亡責任；依消費者保護法等強制規定不能排除或限制的責任；您依法享有的權利。') +
       p('<b>7. 適用法律與管轄。</b>本聲明及您使用息息相記所生的任何爭議，以中華民國（臺灣）法律為準據法，但不適用其法律衝突規定。因此涉訟時，雙方同意以臺灣臺北地方法院為第一審專屬管轄法院。前述約定不排除或限制您依所在地強制性法律享有、且不能以契約排除的消費者權利。本 App 以臺灣為提供對象。') +
       p('<b>8. 聯絡。</b>禾大投資股份有限公司（Hoda Investments Co.,Ltd.）　support@hodagroup.tw') + '</div>';
@@ -482,7 +480,7 @@
 
   function transferSettings() {
     return '<section class="card transfer"><h3>備份與交易資料</h3>' +
-      '<p class="k">備份包含交易、帳戶、配息公告、股息更正、費率與測試日期。</p>' +
+      '<p class="k">備份包含交易、帳戶、配息公告、股息更正、費率。</p>' +
       '<div class="grid"><button class="btn sec" id="backupOut">匯出完整備份</button>' +
       '<button class="btn sec" id="backupIn">從備份還原</button>' +
       '<button class="btn sec" id="csvOut">匯出交易 CSV</button>' +
@@ -490,7 +488,7 @@
       '<p class="k">CSV 只含買賣（含帳戶、現股／當沖），不含配息與配股；換手機請用完整備份。CSV 會新增交易，請存成「CSV UTF-8」，並保留代號開頭的 0。</p>' +
       '<div id="transferResult" aria-live="polite"></div>' +
       '<div class="grid"><button class="btn danger" id="clearData">清空本機資料</button>' +
-      '<button class="btn sec" id="reset">重設為示範資料</button></div></section>';
+      (demo ? '<button class="btn sec" id="reset">重設為示範資料</button>' : '') + '</div></section>';
   }
 
   function transferMessage(message, errors = []) {
@@ -594,7 +592,7 @@
     $('backupIn').onclick = () => pickFile('backup', '.json,application/json');
     $('csvIn').onclick = () => pickFile('csv', '.csv,text/csv');
     $('clearData').onclick = () => confirmTransfer('清空本機資料', '將刪除本機所有交易、券商帳戶、配息公告、股息更正與設定。請先匯出備份。雲端備份會保留，自動備份將暫停。', '確認清空', Transfer.blankState(), '已清空本機資料。', true);
-    $('reset').onclick = () => confirmTransfer('重設為示範資料', '將以合成示範資料取代本機所有紀錄與設定。請先匯出備份。雲端備份會保留，自動備份將暫停。', '確認重設', fresh(), '已重設為示範資料。', true);
+    if ($('reset')) $('reset').onclick = () => confirmTransfer('重設為示範資料', '將以合成示範資料取代本機所有紀錄與設定。請先匯出備份。雲端備份會保留，自動備份將暫停。', '確認重設', fresh(), '已重設為示範資料。', true);
   }
 
   // ---------- 確認畫面 ----------
@@ -826,7 +824,6 @@
     }
     document.querySelectorAll('[data-code]').forEach(function (el) { el.onclick = function () { openDetail(el.dataset.code); }; });
     document.querySelectorAll('#received [data-ann], #expected [data-ann]').forEach(function (el) { el.onclick = function () { openDiv(el.dataset.ann); }; });
-    if ($('sayMic')) $('sayMic').onclick = function () { $('mic').onclick(); };
     document.querySelectorAll('[data-set]').forEach(function (el) {
       el.onchange = function () {
         const key = el.dataset.set;
@@ -876,7 +873,7 @@
       $('annAdd').onclick = function () {
         var code = $('annCode').value.trim().toUpperCase();
         if (!STOCKS[code]) return toast('找不到代號 ' + code);
-        var ann = { id: 'u' + Date.now(), code: code, cash: Number($('annCash').value) || 0, stockRatio: Number($('annStock').value) || 0, exDate: $('annEx').value, payDate: $('annPay').value, src: '測試模擬' };
+        var ann = { id: 'u' + Date.now(), code: code, cash: Number($('annCash').value) || 0, stockRatio: Number($('annStock').value) || 0, exDate: $('annEx').value, payDate: $('annPay').value, src: demo.announcementSource };
         if (!Core.validAnn(ann) || !(ann.cash > 0 || ann.stockRatio > 0)) return toast('請填除息日、發放日（不能早於除息日）和配息金額');
         var dup = state.announcements.some(function (a) { return a.code === code && a.exDate === ann.exDate; });
         state.announcements = state.announcements.filter(function (a) { return !(a.code === code && a.exDate === ann.exDate); });
@@ -888,24 +885,6 @@
     }
   }
   document.querySelectorAll('nav button').forEach(function (b) { b.onclick = function () { tab = b.dataset.tab; render(); window.scrollTo(0, 0); }; });
-
-  // ---------- 語音 ----------
-  var rec = null;
-  $('mic').onclick = function () {
-    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) { tab = 'home'; render(); $('sayText').focus(); toast('這個瀏覽器不支援直接聽，請按鍵盤上的麥克風說話'); return; }
-    if (rec) { rec.stop(); return; }
-    rec = new SR(); rec.lang = 'zh-TW'; rec.interimResults = false; rec.maxAlternatives = 1;
-    $('mic').classList.add('on'); if ($('sayMic')) $('sayMic').textContent = '● 聽你說中…再按一下停止'; toast('請說：今天買〔代號〕兩張 22.5 元');
-    rec.onresult = function (e) { heard(e.results[0][0].transcript); };
-    rec.onerror = function (e) {
-      var m = { 'not-allowed': '沒有麥克風權限，請改用下方文字輸入（或到系統設定→應用程式→息息相記→權限開啟）', 'service-not-allowed': '這台裝置沒有語音辨識服務，請改用文字輸入', network: '語音辨識需要網路，請改用文字輸入' }[e.error];
-      toast(m || '沒聽清楚，再說一次');
-      if (m) { if (tab !== 'home') { tab = 'home'; render(); } if ($('sayText')) $('sayText').focus(); }
-    };
-    rec.onend = function () { rec = null; $('mic').classList.remove('on'); if ($('sayMic')) $('sayMic').textContent = '🎙 按一下說話'; };
-    rec.start();
-  };
 
   // 返回鍵：先關對話框／表單（有未存內容先確認），再回首頁，最後才離開 App
   window.__xixiBack = function () {

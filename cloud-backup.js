@@ -1,4 +1,4 @@
-/* 備份流程只依賴 Drive 介面。內測版的 Drive 與 Google 帳號皆為合成資料。 */
+/* 備份流程只依賴 Drive 介面。驗證用 Drive 與 Google 帳號皆為合成資料。 */
 (function (root) {
   'use strict';
 

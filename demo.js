@@ -21,3 +21,13 @@ var DEMO = {
 };
 if (typeof STOCKS !== 'undefined') Object.assign(STOCKS, DEMO.stocks);
 if (typeof module !== 'undefined') module.exports = DEMO;
+
+DEMO.settings = function (state) {
+  return '<div class="card"><h3>測試：模擬配息公告</h3><div class="f"><label>代號</label><input id="annCode" placeholder="輸入代號"><label>每股現金</label><input id="annCash" type="number" step="0.001" value="1.25">' +
+      '<label>每股配股</label><input id="annStock" type="number" step="0.001" value="0"><label>除息日</label><input id="annEx" type="date" value="2026-12-16"><label>發放日</label><input id="annPay" type="date" value="2027-01-14"></div>' +
+      '<button class="btn full" id="annAdd">加入公告</button></div>' +
+      '<div class="card"><h3>測試：把「今天」設成</h3><div class="say"><input id="tDate" type="date" value="' + (state.testDate || '') + '"><button class="btn" id="tSet">設定</button><button class="btn sec" id="tClr">回到真實日期</button></div></div>';
+};
+DEMO.notice = '<b>4. 內測版。</b>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。';
+DEMO.cloudDisclosure = '本次內測的雲端備份為本機模擬，資料不會上傳。';
+DEMO.announcementSource = '測試模擬';

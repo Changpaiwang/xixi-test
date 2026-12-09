@@ -1,15 +1,10 @@
 package com.hoda.xixi;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.util.AtomicFile;
 import android.util.JsonReader;
 import android.util.JsonToken;
@@ -44,20 +39,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 
 public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String START_URL = "https://" + HOST + "/assets/www/index.html";
-    private static final int REQ_MIC = 11, REQ_SAVE = 12, REQ_PICK = 13;
+    private static final int REQ_SAVE = 12, REQ_PICK = 13;
 
     private WebView web;
     private AtomicFile ledger;
     private ValueCallback<Uri[]> fileCallback;
-    private SpeechRecognizer recognizer;
-    private boolean speechActive, speechDelivered;
     private String pendingName, pendingMime, pendingContent;
-    private boolean micAsked;
     private volatile boolean quoteBusy;
     private GoogleCloud cloud;
 
@@ -157,10 +148,6 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__xixiCloud&&window.__xixiCloud.done(" + id + "," + ok + "," + JSONObject.quote(json) + ")", null); });
     }
 
-    private void js(String call) {
-        runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__xixiSpeech&&window.__xixiSpeech." + call, null); });
-    }
-
     // ---- 收盤價（證交所、櫃買中心公開 OpenAPI；政府資料開放授權條款第 1 版）----
     private static final String TWSE_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
     private static final String TPEX_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes";
@@ -226,63 +213,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ---- 語音 ----
-    private void speechError(String code) {
-        if (speechDelivered) return;
-        speechDelivered = true; speechActive = false;
-        js("error(" + JSONObject.quote(code) + ")");
-    }
-
-    private void beginSpeech(String lang) {
-        if (speechActive) return;
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { speechError("service-not-allowed"); return; }
-        speechActive = true; speechDelivered = false;
-        if (recognizer != null) recognizer.destroy();
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-        recognizer.setRecognitionListener(new RecognitionListener() {
-            public void onReadyForSpeech(Bundle b) {}
-            public void onBeginningOfSpeech() {}
-            public void onRmsChanged(float v) {}
-            public void onBufferReceived(byte[] b) {}
-            public void onEndOfSpeech() {}
-            public void onPartialResults(Bundle b) {}
-            public void onEvent(int t, Bundle b) {}
-            public void onError(int e) {
-                String code;
-                switch (e) {
-                    case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: code = "not-allowed"; break;
-                    case SpeechRecognizer.ERROR_NETWORK:
-                    case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: code = "network"; break;
-                    case SpeechRecognizer.ERROR_NO_MATCH:
-                    case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: code = "no-speech"; break;
-                    case SpeechRecognizer.ERROR_CLIENT:
-                    case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: code = "aborted"; break;
-                    default: code = "service-not-allowed";
-                }
-                speechError(code);
-            }
-            public void onResults(Bundle b) {
-                ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                if (r == null || r.isEmpty()) { speechError("no-speech"); return; }
-                speechDelivered = true; speechActive = false;
-                js("result(" + JSONObject.quote(r.get(0)) + ")");
-            }
-        });
-        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang == null || lang.isEmpty() ? "zh-TW" : lang);
-        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-        recognizer.startListening(i);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
-        if (code != REQ_MIC) return;
-        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) beginSpeech("zh-TW");
-        else { speechDelivered = false; speechError("not-allowed"); }
-    }
-
     // ---- 存檔 / 選檔 ----
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
@@ -308,7 +238,6 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (recognizer != null) recognizer.destroy();
         if (fileCallback != null) fileCallback.onReceiveValue(null);
         super.onDestroy();
     }
@@ -369,25 +298,6 @@ public class MainActivity extends Activity {
             if (quoteBusy) return;
             quoteBusy = true;
             new Thread(MainActivity.this::fetchQuotesNow, "xixi-quotes").start();
-        }
-
-        @JavascriptInterface
-        public void startListening(String lang) {
-            runOnUiThread(() -> {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) beginSpeech(lang);
-                else if (!micAsked || shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
-                    micAsked = true; speechDelivered = false; speechActive = false;
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
-                } else { speechDelivered = false; speechError("not-allowed"); }
-            });
-        }
-
-        @JavascriptInterface
-        public void stopListening() { runOnUiThread(() -> { if (recognizer != null && speechActive) recognizer.stopListening(); }); }
-
-        @JavascriptInterface
-        public void cancelListening() {
-            runOnUiThread(() -> { if (recognizer != null) recognizer.cancel(); speechActive = false; speechDelivered = true; js("end()"); });
         }
 
         @JavascriptInterface
