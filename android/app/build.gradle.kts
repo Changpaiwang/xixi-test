@@ -40,7 +40,7 @@ val webSource = rootProject.projectDir.parentFile
 android {
     namespace = "com.hoda.xixi"; compileSdk = 36
     defaultConfig {
-        applicationId = "com.hoda.xixi"; minSdk = 26; targetSdk = 36; versionCode = 11; versionName = "0.2.13"
+        applicationId = "com.hoda.xixi"; minSdk = 26; targetSdk = 36; versionCode = 12; versionName = "0.2.14"
     }
     signingConfigs {
         create("release") {

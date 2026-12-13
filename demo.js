@@ -28,6 +28,6 @@ DEMO.settings = function (state) {
       '<button class="btn full" id="annAdd">加入公告</button></div>' +
       '<div class="card"><h3>測試：把「今天」設成</h3><div class="say"><input id="tDate" type="date" value="' + (state.testDate || '') + '"><button class="btn" id="tSet">設定</button><button class="btn sec" id="tClr">回到真實日期</button></div></div>';
 };
-DEMO.notice = '<b>4. 內測版。</b>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。';
+DEMO.notice = '<b>內測版。</b>內測版的交易及配息公告為合成示範資料，不代表任何真實持股或公告。';
 DEMO.cloudDisclosure = '本次內測的雲端備份為本機模擬，資料不會上傳。';
 DEMO.announcementSource = '測試模擬';

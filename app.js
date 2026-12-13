@@ -135,7 +135,7 @@
 
   // 真的 Google 雲端只在 Android release 版啟用；網頁測試站與 debug 版（QA 用）使用假雲端
   const REAL_CLOUD = !!(window.XixiNative && window.XixiNative.realCloud && window.XixiNative.cloudCall && window.XixiNative.realCloud());
-  const APP_VERSION = '0.2.13';
+  const APP_VERSION = '0.2.14';
   let openedCloudReview = '';
   (function appBanner() {
     var b = document.getElementById('demoBanner');
@@ -438,15 +438,15 @@
       supportCard() + legalCard();
   }
 
-  // 免責聲明與資料出處：法務長 2026-12-04 定稿。第 4 段（合成示範資料）與第 5 段的雲端說明依版本不同：
-  // 真雲端版用定稿第 5 段；測試站的雲端說明只由網頁樣板提供。
+  // 免責聲明與資料出處沿用法務長定稿。合成資料提示與第 5 條的備份說明依版本顯示。
   function legalCard() {
     var p = function (t) { return '<p>' + t + '</p>'; };
     return '<div class="card legal" id="legal"><h3>免責聲明與資料出處</h3>' +
+      (demo ? p(demo.notice) : '') +
       p('<b>1. 性質。</b>本工具為個人交易記錄、股息整理與試算工具。顯示內容（含預估股息、稅費及含息報酬）僅依您輸入的資料與公開公告計算，供記帳與資訊參考，並非證券投資顧問服務，不提供投資建議，不推薦、排名任何有價證券，也不提供目標價或買賣訊號。實際成交、費稅及入帳金額，請以券商對帳單、發行人公告及主管機關資料為準。年度報表為依您輸入的資料所做的整理，不是稅務申報文件，實際申報請以券商年度對帳單、扣繳憑單及稅務機關資料為準。本工具不保證資料與計算結果正確、完整或即時。') +
       p('<b>2. 資料來源與授權。</b>收盤價與股票代號、名稱取自：金融監督管理委員會證券期貨局 2026「個股日成交資訊」（臺灣證券交易所，https://data.gov.tw/dataset/11549）；金融監督管理委員會證券期貨局 2026「上櫃股票行情」（證券櫃檯買賣中心，https://data.gov.tw/dataset/11370）。此開放資料依政府資料開放授權條款（Open Government Data License）第 1 版進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license。收盤價以內建快照（上市資料日 115/11/30、上櫃資料日 115/12/01）為底，App 開啟時會連線上述機關的 OpenAPI 讀取最新收盤價；連線時不會傳送您的任何交易或個人資料；更新失敗時沿用上次價格。收盤價並非即時行情，可能延遲或有誤，畫面會標示資料日。') +
       p('<b>3. 與資料機關無關。</b>本工具為獨立第三方產品，與臺灣證券交易所、證券櫃檯買賣中心及資料提供機關無關，亦未獲其推薦、同意、許可或核准。') +
-      (demo ? p(demo.notice) : '') +
+      p('<b>4. 使用與核對。</b>請依第 2 條所列來源自行核對資料。本工具僅供記帳與資訊參考，不提供投資建議、證券排名或推薦、目標價或買賣訊號。責任上限及依法不得排除或限制的責任，依第 6 條辦理。適用中華民國（臺灣）法律，第一審管轄法院依第 7 條為臺灣臺北地方法院，並保留該條所述消費者權利。') +
       p(REAL_CLOUD
         ? '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容只存放在您的手機。若您選擇用 Google 登入，記帳資料會自動備份到您自己 Google 雲端硬碟中本 App 的專屬資料夾，由 Google 保管；我們沒有伺服器，看不到這些資料。清除 App 資料、解除安裝或更換手機會使手機上的資料遺失，請定期匯出完整備份並妥善保管檔案。詳見隱私權政策。'
         : '<b>5. 資料存放。</b>交易、配息更正、費率及備份檔內容由本機處理。' + (demo?.cloudDisclosure || '') + '資料存放在本機，清除資料或更換裝置會遺失，請定期匯出完整備份並妥善保管檔案。') +
@@ -627,7 +627,7 @@
     const missing = new Set(p.missing || []);
     let submitted = false;
     const box = $('sheetBox');
-    box.innerHTML = '<div class="cTop" id="cTop" hidden></div>' + (p.raw ? '<div class="heard">聽到：「' + esc(p.raw) + '」</div>' : '') +
+    box.innerHTML = '<div class="cTop" id="cTop" hidden></div>' + (p.raw ? '<div class="heard">輸入內容：「' + esc(p.raw) + '」</div>' : '') +
       '<div class="f"><label>買或賣</label><div class="seg"><button data-side="buy" class="buy">買進</button><button data-side="sell" class="sell">賣出</button></div>' +
       '<label>類別</label><div class="seg"><button data-kind="spot">現股</button><button data-kind="intraday">當沖</button></div>' +
       (state.accounts.length ? '<label for="cAcct">帳戶</label><select id="cAcct">' + Core.accounts(state).map(a => '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>').join('') + '</select>' : '') +
@@ -676,7 +676,7 @@
       const resolved = { 股票: knownStock, 股數: validShares, 價格: validPrice };
       const remaining = [...missing].filter(label => !resolved[label]);
       const warn = [];
-      if (remaining.length) warn.push('沒聽到：' + remaining.join('、') + '，請補上');
+      if (remaining.length) warn.push('請補上：' + remaining.join('、'));
       if (over) warn.push('這筆異動會讓賣出股數超過當時庫存，請檢查日期與股數');
       if (future) warn.push('日期在今天之後，請改日期');
       $('cName').textContent = knownStock ? nameOf(d.code) : '找不到這個代號';
